@@ -95,7 +95,23 @@ const aiLimiter = rateLimit({
   skip: () => process.env.NODE_ENV === 'test',
 });
 
-// Global rate limiter - 300 requests per 15 minutes per IP
+// Dedicated limiter for voice transcription so standby wake listening never starves LLM routes
+const transcribeLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  message: {
+    success: false,
+    error: {
+      code: 'TOO_MANY_REQUESTS',
+      message: 'Too many voice requests. Please wait a moment and try again.'
+    }
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: () => process.env.NODE_ENV === 'test',
+});
+
+// Global rate limiter - 300 requests per 15 minutes per IP (skips /health and /ai/transcribe)
 const globalLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
   max: 300,
@@ -108,7 +124,10 @@ const globalLimiter = rateLimit({
   },
   standardHeaders: true,
   legacyHeaders: false,
-  skip: () => process.env.NODE_ENV === 'test',
+  skip: (req) =>
+    process.env.NODE_ENV === 'test' ||
+    req.path === '/health' ||
+    req.path === '/api/v1/ai/transcribe',
 });
 
 // ============================================
@@ -167,6 +186,7 @@ module.exports = {
   authLimiter,
   registerLimiter,
   aiLimiter,
+  transcribeLimiter,
   globalLimiter,
   xssProtection,
   secureAuthHeaders,
