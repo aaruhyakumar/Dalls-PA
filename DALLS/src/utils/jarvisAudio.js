@@ -210,6 +210,13 @@ export async function startInAppVoiceRecording({
 let activeAudioEl = null;
 
 export function stopJarvisSpeech() {
+  if (typeof window !== 'undefined' && window.DallsTTS?.stop) {
+    try {
+      window.DallsTTS.stop();
+    } catch {
+      // ignore
+    }
+  }
   if (activeAudioEl) {
     try {
       activeAudioEl.pause();
@@ -228,20 +235,61 @@ export function stopJarvisSpeech() {
 }
 
 /**
- * Speaks Jarvis's reply via backend Gnani TTS first, falling back cleanly to
- * browser/Android SpeechSynthesis if Gnani is unavailable.
+ * Speaks Jarvis's reply aloud!
+ * Priority order:
+ *   1) Native Android TextToSpeech bridge (window.DallsTTS) — crisp Google Indian English/Hindi/Telugu,
+ *      zero network latency, plays on STREAM_MUSIC even when WebView has no speechSynthesis.
+ *   2) Browser SpeechSynthesis (desktop web).
+ *   3) Backend Gnani TTS fallback (if ever configured with a reachable endpoint).
  */
 export async function speakJarvisReply(text, { language = 'en-IN', enabled = true } = {}) {
   const clean = String(text || '').trim();
   if (!enabled || !clean) return;
   stopJarvisSpeech();
 
-  // 1) Try Gnani TTS from Render backend
+  // 1) Native Android TextToSpeech (instant, guaranteed loud on Android!)
+  if (typeof window !== 'undefined' && window.DallsTTS && typeof window.DallsTTS.speak === 'function') {
+    const spokenId = window.DallsTTS.speak(clean.slice(0, 600), language || 'en-IN');
+    if (spokenId) {
+      await new Promise((resolve) => {
+        const timeout = setTimeout(cleanup, Math.min(20000, Math.max(4000, clean.length * 95)));
+        const onDone = (e) => {
+          if (!e?.detail?.id || e.detail.id === spokenId) cleanup();
+        };
+        const cleanup = () => {
+          clearTimeout(timeout);
+          window.removeEventListener('dalls:tts-done', onDone);
+          resolve();
+        };
+        window.addEventListener('dalls:tts-done', onDone);
+      });
+      return;
+    }
+  }
+
+  // 2) Browser / desktop SpeechSynthesis
+  if (typeof window !== 'undefined' && window.speechSynthesis) {
+    await new Promise((resolve) => {
+      try {
+        const utter = new SpeechSynthesisUtterance(clean);
+        utter.lang = language || 'en-IN';
+        utter.rate = 1.05;
+        utter.onend = () => resolve();
+        utter.onerror = () => resolve();
+        window.speechSynthesis.speak(utter);
+      } catch {
+        resolve();
+      }
+    });
+    return;
+  }
+
+  // 3) Backend TTS fallback
   const token = getToken();
   if (token) {
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 9000);
+      const timer = setTimeout(() => controller.abort(), 8000);
       const res = await fetch(`${API_BASE_URL}/ai/synthesize-voice`, {
         method: 'POST',
         headers: {
@@ -273,27 +321,10 @@ export async function speakJarvisReply(text, { language = 'en-IN', enabled = tru
           audio.onerror = finish;
           audio.play().catch(finish);
         });
-        return;
       }
     } catch {
-      // fall through to browser speechSynthesis
+      // ignore if backend TTS unreachable
     }
-  }
-
-  // 2) Graceful fallback to built-in SpeechSynthesis
-  if (typeof window !== 'undefined' && window.speechSynthesis) {
-    await new Promise((resolve) => {
-      try {
-        const utter = new SpeechSynthesisUtterance(clean);
-        utter.lang = language || 'en-IN';
-        utter.rate = 1.05;
-        utter.onend = () => resolve();
-        utter.onerror = () => resolve();
-        window.speechSynthesis.speak(utter);
-      } catch {
-        resolve();
-      }
-    });
   }
 }
 
