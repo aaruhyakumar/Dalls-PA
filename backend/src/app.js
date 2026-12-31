@@ -62,7 +62,10 @@ app.use(xssProtection);
 // MIDDLEWARE
 // ============================================
 
-// Body Parser with 100kb limit for JSON payload
+// Allow larger base64 audio payload ONLY for Whisper transcription
+app.use('/api/v1/ai/transcribe', express.json({ limit: '8mb' }));
+
+// Body Parser with 100kb limit for all other JSON payloads
 app.use(express.json({ limit: '100kb' }));
 app.use(express.urlencoded({ extended: true, limit: '100kb' }));
 
