@@ -34,6 +34,7 @@ exports.chat = async (req, res) => {
       persist: Boolean(persist),
       allowActions: Boolean(allowActions),
       profile: req.user.profile,
+      userName: req.user.fullName || req.user.username || '',
     });
 
     if (includeVoice && result.reply) {
@@ -234,10 +235,16 @@ exports.deleteSession = async (req, res) => {
 
 exports.voiceHealth = async (req, res) => {
   try {
-    const isHealthy = await voiceService.checkHealth();
+    const isHealthy = await voiceService.checkHealth().catch(() => false);
     res.json({
       success: true,
-      data: { voiceApiHealthy: isHealthy, provider: 'gnani.ai' }
+      data: {
+        sttProvider: 'groq-whisper-large-v3-turbo',
+        sttConfigured: Boolean(process.env.GROQ_API_KEY),
+        ttsPrimary: 'native-android-tts',
+        gnaniHealthy: isHealthy,
+        voiceApiHealthy: Boolean(process.env.GROQ_API_KEY) || isHealthy,
+      }
     });
   } catch (error) {
     sendError(res, error, 'HEALTH_CHECK_ERROR');
