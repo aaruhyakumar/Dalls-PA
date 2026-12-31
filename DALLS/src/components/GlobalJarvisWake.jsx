@@ -49,6 +49,7 @@ export default function GlobalJarvisWake() {
     currentView,
     user,
     profile,
+    tasks,
     navigate,
     refreshData,
     startFocusSession,
@@ -56,9 +57,13 @@ export default function GlobalJarvisWake() {
   } = useApp() || {};
   const firstName = user?.fullName ? String(user.fullName).trim().split(/\s+/)[0] : '';
   const firstNameRef = useRef(firstName);
+  const tasksRef = useRef(tasks || []);
   useEffect(() => {
     firstNameRef.current = firstName;
   }, [firstName]);
+  useEffect(() => {
+    tasksRef.current = Array.isArray(tasks) ? tasks : [];
+  }, [tasks]);
 
   const [enabled, setEnabled] = useState(() => isWakeWordEnabled());
   const [stage, setStage] = useState('idle'); // idle | standby | greeting | command | working | speaking
@@ -147,25 +152,58 @@ export default function GlobalJarvisWake() {
           showToast?.(`Added: ${res.createdTask.title}`);
         }
       } catch (err) {
+        const lower = cmdText.toLowerCase();
+        const isScheduleQuery = /\b(schedule|today|plate|tasks?|todo|to-do|plan|agenda|pending)\b/.test(lower);
+        let fallbackReply = '';
+        if (isScheduleQuery) {
+          const todayKey = new Date().toLocaleDateString('en-CA', { timeZone: profile?.timezone || 'Asia/Kolkata' });
+          const active = (tasksRef.current || []).filter(
+            (t) => !['completed', 'cancelled', 'skipped'].includes(t.status)
+          );
+          const todayActive = active.filter((t) => {
+            if (!t.scheduledDate) return true;
+            const d = new Date(t.scheduledDate);
+            if (Number.isNaN(d.getTime())) return true;
+            return d.toLocaleDateString('en-CA', { timeZone: profile?.timezone || 'Asia/Kolkata' }) <= todayKey;
+          });
+          if (todayActive.length === 0) {
+            fallbackReply = "You're completely free today, mate — nothing on your plate right now!";
+          } else {
+            const items = todayActive.slice(0, 5).map((t) => (t.scheduledTime ? `${t.title} at ${t.scheduledTime}` : t.title));
+            const more = todayActive.length > 5 ? `, plus ${todayActive.length - 5} more` : '';
+            fallbackReply = `You've got ${todayActive.length} thing${todayActive.length === 1 ? '' : 's'} today: ${items.join(', ')}${more}.`;
+          }
+        } else if (err?.status === 429 || /too many/i.test(err?.message || '')) {
+          fallbackReply = "Give me a sec, mate — I got a few too many pings at once. Try again in a moment.";
+        } else if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          fallbackReply = "Looks like you're offline right now, mate. I'll be ready once signal's back.";
+        } else {
+          fallbackReply = "Hmm, my brain hiccuped there — mind asking that one more time?";
+        }
         setStage('speaking');
-        const msg = err?.message || "Sorry, I couldn't complete that.";
-        setCaption(msg);
-        await speakJarvisReply("Sorry, I didn't catch that properly.", { language: ttsLang, enabled: true });
+        setCaption(fallbackReply);
+        await speakJarvisReply(fallbackReply, { language: ttsLang, enabled: true });
       }
       modeRef.current = 'standby';
       setCaption('');
-      scheduleNext(450);
+      scheduleNext(650);
     };
 
     const listenCycle = async () => {
       if (!activeRef.current || document.visibilityState !== 'visible') return;
+      // Never open the microphone while Android TTS is still talking (prevents cutting off audio!)
+      if (typeof window !== 'undefined' && window.DallsTTS?.isSpeaking?.()) {
+        scheduleNext(350);
+        return;
+      }
       const isCmd = modeRef.current === 'command';
       setStage(isCmd ? 'command' : 'standby');
 
       const session = await startInAppVoiceRecording({
-        silenceMs: isCmd ? 1400 : 950,
-        maxMs: isCmd ? 12000 : 6500,
-        speechThreshold: 0.014,
+        silenceMs: isCmd ? 1500 : 1250,
+        maxMs: isCmd ? 15000 : 7500,
+        speechThreshold: isCmd ? 0.015 : 0.024,
+        minSpeechMs: isCmd ? 150 : 240,
         onLevel: (lvl) => setLevel(lvl),
         onError: () => {
           recorderRef.current = null;
@@ -184,7 +222,7 @@ export default function GlobalJarvisWake() {
               modeRef.current = 'standby';
               setCaption('');
             }
-            scheduleNext(250);
+            scheduleNext(isCmd ? 250 : 700);
             return;
           }
 
@@ -197,7 +235,7 @@ export default function GlobalJarvisWake() {
                 modeRef.current = 'standby';
                 setCaption('');
               }
-              scheduleNext(250);
+              scheduleNext(isCmd ? 250 : 700);
               return;
             }
 
@@ -208,7 +246,7 @@ export default function GlobalJarvisWake() {
 
             const wake = matchWakeWord(spoken);
             if (!wake.matched) {
-              scheduleNext(250);
+              scheduleNext(700);
               return;
             }
 
