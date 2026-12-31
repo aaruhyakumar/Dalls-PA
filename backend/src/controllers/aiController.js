@@ -139,6 +139,22 @@ exports.synthesizeVoice = async (req, res) => {
   }
 };
 
+exports.transcribe = async (req, res) => {
+  const { audio, mimeType = 'audio/webm', language = 'auto' } = req.body || {};
+  if (typeof audio !== 'string' || !audio.trim()) {
+    return res.status(400).json({
+      success: false,
+      error: { code: 'VALIDATION_ERROR', message: 'Audio data is required' },
+    });
+  }
+  try {
+    const result = await aiService.transcribeAudio(audio, { mimeType, language });
+    res.json({ success: true, data: result });
+  } catch (error) {
+    sendError(res, error, 'TRANSCRIBE_ERROR');
+  }
+};
+
 exports.parseVoice = async (req, res) => {
   const { transcript, autoCreate = true } = req.body || {};
   if (typeof transcript !== 'string' || !transcript.trim()) {
