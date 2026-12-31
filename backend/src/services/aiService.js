@@ -145,46 +145,163 @@ const buildProfileGuidance = (profile) => {
   return `\nTone: ${tone}. Reply language: ${lang}.`;
 };
 
+const findBestMatchingTask = (tasks, query) => {
+  const q = String(query || '').toLowerCase().trim();
+  if (!q || !Array.isArray(tasks) || tasks.length === 0) return null;
+  const active = tasks.filter((t) => !['completed', 'cancelled', 'skipped'].includes(t.status));
+  const exact = active.find((t) => String(t.title || '').toLowerCase() === q);
+  if (exact) return exact;
+  const includes = active.find((t) => {
+    const title = String(t.title || '').toLowerCase();
+    return title.includes(q) || q.includes(title);
+  });
+  if (includes) return includes;
+  const qWords = q.split(/\s+/).filter((w) => w.length >= 3);
+  let best = null;
+  let bestScore = 0;
+  for (const t of active) {
+    const tWords = new Set(String(t.title || '').toLowerCase().split(/\s+/));
+    const score = qWords.filter((w) => tWords.has(w)).length;
+    if (score > bestScore) {
+      bestScore = score;
+      best = t;
+    }
+  }
+  return bestScore > 0 ? best : null;
+};
+
+const VALID_NAV_VIEWS = new Set([
+  'today', 'plan', 'all-tasks', 'expenses', 'habits', 'goals',
+  'study-tracker', 'promises', 'decisions-ideas', 'insights',
+  'settings', 'profile', 'done-log', 'focus-session', 'talk', 'reviews',
+]);
+
 /**
- * Universal AI Router: parse natural language (English, Hinglish, Telugu-English)
- * into a structured task, expense, promise/waiting-on, idea, OR study topic.
+ * Transcribe recorded audio using Groq Whisper Large v3 Turbo (zero extra keys needed).
+ */
+exports.transcribeAudio = async (base64Audio, { mimeType = 'audio/webm', language = 'auto' } = {}) => {
+  const cfg = getAIConfig();
+  if (!cfg.groqKey) {
+    const err = new Error('GROQ_API_KEY is not configured');
+    err.status = 503;
+    throw err;
+  }
+
+  const cleanBase64 = String(base64Audio || '').replace(/^data:[^;]+;base64,/, '').trim();
+  if (!cleanBase64) {
+    const err = new Error('Audio data is required');
+    err.status = 400;
+    throw err;
+  }
+
+  const buffer = Buffer.from(cleanBase64, 'base64');
+  if (buffer.length < 200) {
+    return { text: '', language: language || 'auto' };
+  }
+  if (buffer.length > 6 * 1024 * 1024) {
+    const err = new Error('Audio clip too large (max 6 MB)');
+    err.status = 413;
+    throw err;
+  }
+
+  const extMap = {
+    'audio/webm': 'webm',
+    'audio/ogg': 'ogg',
+    'audio/mp4': 'm4a',
+    'audio/mpeg': 'mp3',
+    'audio/wav': 'wav',
+    'audio/x-wav': 'wav',
+  };
+  const baseMime = String(mimeType || 'audio/webm').split(';')[0].trim().toLowerCase();
+  const ext = extMap[baseMime] || 'webm';
+
+  const form = new FormData();
+  form.append('file', new Blob([buffer], { type: baseMime || 'audio/webm' }), `voice.${ext}`);
+  form.append('model', 'whisper-large-v3-turbo');
+  form.append('response_format', 'json');
+  form.append('prompt', 'DALLS personal assistant. Hey Dalls, tasks, expenses in rupees, promises, ideas, study topics, gym, focus timer.');
+  if (language && ['en', 'hi', 'te'].includes(String(language).toLowerCase())) {
+    form.append('language', String(language).toLowerCase());
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 25000);
+  let response;
+  try {
+    response = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cfg.groqKey}` },
+      body: form,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      const timeoutErr = new Error('Transcription timed out');
+      timeoutErr.status = 504;
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const err = new Error(data?.error?.message || `Transcription failed (${response.status})`);
+    err.status = response.status === 429 ? 429 : 502;
+    throw err;
+  }
+
+  return {
+    text: String(data?.text || '').trim(),
+    language: data?.language || language || 'auto',
+  };
+};
+
+/**
+ * Universal Jarvis AI Router: parse natural language (English, Hinglish, Telugu-English)
+ * into actions: task, expense, promise, idea, study, complete_task, snooze_task,
+ * query, start_focus, or navigate — always with a crisp spokenReply.
  */
 exports.parseVoiceToTask = async (userId, transcript, autoCreate = false, profile = null) => {
-  const areas = await areaService.listAreas(userId);
+  const [areas, tasksRes] = await Promise.all([
+    areaService.listAreas(userId),
+    Promise.resolve(taskService.listTasks(userId, { limit: 60 })).catch(() => ({ tasks: [] })),
+  ]);
+  const allTasks = tasksRes?.tasks || [];
+  const activeTaskTitles = allTasks
+    .filter((t) => !['completed', 'cancelled', 'skipped'].includes(t.status))
+    .slice(0, 20)
+    .map((t) => t.title);
   const areaNames = areas.map((a) => a.name).join(', ');
   const guidance = buildProfileGuidance(profile);
 
-  const systemPrompt = `You are DALLS, a calm personal assistant. Classify the user's voice/text input (English, Hinglish, or Telugu-English like "Repu sponsor ki 4 ki call cheyyali", "Spent 180 on lunch", "Promised Sai slides Friday", "Idea: build dark theme", "Study graphs before Friday") into ONE intent.${guidance}
+  const systemPrompt = `You are DALLS, a sharp Jarvis-like personal AI assistant. Classify the user's voice/text input (English, Hinglish, or Telugu-English) into ONE intent.${guidance}
+Current active tasks: [${activeTaskTitles.join('; ')}]
+
 Return ONLY valid JSON with:
-- "intent": "task" | "expense" | "promise" | "idea" | "study"
+- "intent": "task" | "expense" | "promise" | "idea" | "study" | "complete_task" | "snooze_task" | "query" | "start_focus" | "navigate"
+- "spokenReply": short 1-sentence natural confirmation (optional, e.g. "Got it, added gym at 6 PM.")
 
-If "intent" is "task":
-- "title": concise actionable task title (string)
-- "area": best matching area from [${areaNames}] (string)
-- "dayOffset": 0 for today, 1 for tomorrow, etc. (integer)
-- "scheduledTime": 24h "HH:MM" if mentioned, else null (string|null)
-- "durationMinutes": estimated minutes, default 30 (integer)
-- "priority": "high" | "medium" | "low" (string)
+Intent schemas:
+- "task": { title, area from [${areaNames}], dayOffset (int, 0=today, 1=tomorrow), scheduledTime ("HH:MM"|null), durationMinutes (int, default 30), priority ("high"|"medium"|"low") }
+- "expense": { title, amount (positive number INR), category ("food"|"transport"|"shopping"|"health"|"education"|"entertainment"|"bills"|"other"), dayOffset (int, 0=today, -1=yesterday), note (string|null) }
+- "promise": { title, person, status ("promised"|"waiting"|"delegated"), due (string) }
+- "idea": { title, description (string|null) }
+- "study": { title }
+- "complete_task": { taskQuery: exact or partial title of the active task to mark done }
+- "snooze_task": { taskQuery: task title to reschedule, delayHours (int, e.g. 1), dayOffset (int|null, e.g. 1 for tomorrow), scheduledTime ("HH:MM"|null) }
+- "query": { topic: "today" | "spending" | "summary" }
+- "start_focus": { minutes (int, default 25) }
+- "navigate": { view: one of [${Array.from(VALID_NAV_VIEWS).join(', ')}] }
 
-If "intent" is "expense":
-- "title": concise expense description (string)
-- "amount": positive number in INR (number)
-- "category": one of ["food","transport","shopping","health","education","entertainment","bills","other"]
-- "dayOffset": 0 for today, -1 for yesterday, etc. (integer)
-- "note": optional short note or null (string|null)
-
-If "intent" is "promise" (a commitment made to someone, waiting on someone, or delegated to someone):
-- "title": what was promised/waiting/delegated (string)
-- "person": name of the other person (string)
-- "status": "promised" | "waiting" | "delegated" (string)
-- "due": short timeframe string like "Friday", "Tomorrow", or "No due date" (string)
-
-If "intent" is "idea" (a brainstorming thought, note, or someday idea):
-- "title": concise idea title (string)
-- "description": optional extra detail or null (string|null)
-
-If "intent" is "study" (a topic/chapter/concept to learn or revise):
-- "title": concise study topic title (string)`;
+Examples:
+- "Mark gym done" -> {"intent":"complete_task","taskQuery":"gym","spokenReply":"Marking gym done."}
+- "Push call mom to tomorrow" -> {"intent":"snooze_task","taskQuery":"call mom","dayOffset":1,"scheduledTime":"09:00","spokenReply":"Moved call mom to tomorrow."}
+- "What's on my plate today?" -> {"intent":"query","topic":"today"}
+- "How much did I spend this month?" -> {"intent":"query","topic":"spending"}
+- "Start a 25 minute focus timer" -> {"intent":"start_focus","minutes":25,"spokenReply":"Starting a 25-minute focus session."}
+- "Open expenses" -> {"intent":"navigate","view":"expenses","spokenReply":"Opening expenses."}`;
 
   const raw = await callLLM(
     [
@@ -210,6 +327,118 @@ If "intent" is "study" (a topic/chapter/concept to learn or revise):
   }
 
   const intent = String(parsedRaw?.intent || 'task').toLowerCase().trim();
+
+  // ---- Jarvis Action Intents ----
+  if (intent === 'complete_task') {
+    const target = findBestMatchingTask(allTasks, parsedRaw?.taskQuery || transcript);
+    if (!target) {
+      return {
+        intent: 'complete_task',
+        parsed: { intent: 'complete_task', taskQuery: parsedRaw?.taskQuery || transcript },
+        spokenReply: `I couldn't find an active task matching "${parsedRaw?.taskQuery || transcript}".`,
+        createdTask: null,
+        createdExpense: null,
+        createdItem: null,
+      };
+    }
+    const updatedTask = autoCreate ? await taskService.completeTask(userId, target.id) : target;
+    return {
+      intent: 'complete_task',
+      parsed: { intent: 'complete_task', title: target.title },
+      updatedTask,
+      spokenReply: parsedRaw?.spokenReply || `Done — marked "${target.title}" as completed.`,
+      createdTask: null,
+      createdExpense: null,
+      createdItem: null,
+    };
+  }
+
+  if (intent === 'snooze_task') {
+    const target = findBestMatchingTask(allTasks, parsedRaw?.taskQuery || transcript);
+    if (!target) {
+      return {
+        intent: 'snooze_task',
+        parsed: { intent: 'snooze_task', taskQuery: parsedRaw?.taskQuery || transcript },
+        spokenReply: `I couldn't find an active task matching "${parsedRaw?.taskQuery || transcript}".`,
+        createdTask: null,
+        createdExpense: null,
+        createdItem: null,
+      };
+    }
+    let nextIso;
+    if (Number.isFinite(Number(parsedRaw?.dayOffset)) && Number(parsedRaw.dayOffset) !== 0) {
+      const d = new Date(Date.now() + Number(parsedRaw.dayOffset) * 24 * 60 * 60 * 1000);
+      if (parsedRaw?.scheduledTime && /^\d{2}:\d{2}$/.test(String(parsedRaw.scheduledTime))) {
+        const [hh, mm] = String(parsedRaw.scheduledTime).split(':').map(Number);
+        d.setHours(hh, mm, 0, 0);
+      } else {
+        d.setHours(9, 0, 0, 0);
+      }
+      nextIso = d.toISOString();
+    } else {
+      const hrs = Math.max(1, Math.min(72, Number(parsedRaw?.delayHours) || 1));
+      nextIso = new Date(Date.now() + hrs * 60 * 60 * 1000).toISOString();
+    }
+    const updatedTask = autoCreate ? await taskService.snoozeTask(userId, target.id, nextIso) : target;
+    return {
+      intent: 'snooze_task',
+      parsed: { intent: 'snooze_task', title: target.title, snoozedUntil: nextIso },
+      updatedTask,
+      spokenReply: parsedRaw?.spokenReply || `Moved "${target.title}" forward.`,
+      createdTask: null,
+      createdExpense: null,
+      createdItem: null,
+    };
+  }
+
+  if (intent === 'query') {
+    const topic = String(parsedRaw?.topic || 'today').toLowerCase();
+    const active = allTasks.filter((t) => !['completed', 'cancelled', 'skipped'].includes(t.status));
+    if (topic === 'spending') {
+      const monthKey = new Date().toISOString().slice(0, 7);
+      const list = await expenseService.listExpenses(userId, { month: monthKey }).catch(() => []);
+      const total = list.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+      const reply = list.length === 0
+        ? "You haven't logged any expenses this month yet."
+        : `You've spent ${total.toFixed(0)} rupees across ${list.length} expense${list.length === 1 ? '' : 's'} this month.`;
+      return { intent: 'query', parsed: { intent: 'query', topic, total, count: list.length }, spokenReply: reply, createdTask: null, createdExpense: null, createdItem: null };
+    }
+    const todayKey = new Date().toISOString().slice(0, 10);
+    const todayActive = active.filter((t) => !t.scheduledDate || String(t.scheduledDate).slice(0, 10) <= todayKey);
+    const topTitles = todayActive.slice(0, 3).map((t) => t.title).join(', ');
+    const reply = todayActive.length === 0
+      ? 'Your plate is completely clear right now.'
+      : `You have ${todayActive.length} task${todayActive.length === 1 ? '' : 's'} to focus on: ${topTitles}.`;
+    return { intent: 'query', parsed: { intent: 'query', topic: 'today', count: todayActive.length, topTitles }, spokenReply: reply, createdTask: null, createdExpense: null, createdItem: null };
+  }
+
+  if (intent === 'start_focus') {
+    const mins = Math.max(5, Math.min(120, Math.round(Number(parsedRaw?.minutes) || 25)));
+    return {
+      intent: 'start_focus',
+      parsed: { intent: 'start_focus', minutes: mins },
+      action: { type: 'start_focus', minutes: mins },
+      spokenReply: parsedRaw?.spokenReply || `Starting a ${mins}-minute focus session.`,
+      createdTask: null,
+      createdExpense: null,
+      createdItem: null,
+    };
+  }
+
+  if (intent === 'navigate') {
+    const view = VALID_NAV_VIEWS.has(String(parsedRaw?.view || '').toLowerCase())
+      ? String(parsedRaw.view).toLowerCase()
+      : 'today';
+    return {
+      intent: 'navigate',
+      parsed: { intent: 'navigate', view },
+      action: { type: 'navigate', view },
+      spokenReply: parsedRaw?.spokenReply || `Opening ${view.replace('-', ' ')}.`,
+      createdTask: null,
+      createdExpense: null,
+      createdItem: null,
+    };
+  }
 
   const isExpense =
     intent === 'expense' &&
@@ -245,6 +474,7 @@ If "intent" is "study" (a topic/chapter/concept to learn or revise):
     return {
       intent: 'expense',
       parsed: { intent: 'expense', title, amount, category, date: dateKey, note },
+      spokenReply: parsedRaw?.spokenReply || `Logged ${amount} rupees for ${title}.`,
       createdTask: null,
       createdExpense,
       createdItem: null,
@@ -278,6 +508,7 @@ If "intent" is "study" (a topic/chapter/concept to learn or revise):
     return {
       intent: 'promise',
       parsed: { intent: 'promise', title, person, status: pStatus, due },
+      spokenReply: parsedRaw?.spokenReply || `Saved promise with ${person}: ${title}.`,
       createdTask: null,
       createdExpense: null,
       createdItem,
@@ -304,6 +535,7 @@ If "intent" is "study" (a topic/chapter/concept to learn or revise):
     return {
       intent: 'idea',
       parsed: { intent: 'idea', title, description },
+      spokenReply: parsedRaw?.spokenReply || `Saved your idea: ${title}.`,
       createdTask: null,
       createdExpense: null,
       createdItem,
@@ -327,6 +559,7 @@ If "intent" is "study" (a topic/chapter/concept to learn or revise):
     return {
       intent: 'study',
       parsed: { intent: 'study', title },
+      spokenReply: parsedRaw?.spokenReply || `Added ${title} to your study tracker.`,
       createdTask: null,
       createdExpense: null,
       createdItem,
@@ -357,7 +590,14 @@ If "intent" is "study" (a topic/chapter/concept to learn or revise):
     });
   }
 
-  return { intent: 'task', parsed: { ...parsedRaw, ...sanitized }, createdTask, createdExpense: null, createdItem: null };
+  return {
+    intent: 'task',
+    parsed: { ...parsedRaw, ...sanitized },
+    spokenReply: parsedRaw?.spokenReply || `Added ${sanitized.title}${sanitized.scheduledTime ? ` at ${sanitized.scheduledTime}` : ''}.`,
+    createdTask,
+    createdExpense: null,
+    createdItem: null,
+  };
 };
 
 /**
