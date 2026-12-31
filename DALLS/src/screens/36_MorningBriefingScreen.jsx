@@ -1,9 +1,10 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { useCurrentDateTime, getGreeting, formatFullDate } from '../utils/dateTime';
+import { speakJarvisReply, stopJarvisSpeech } from '../utils/jarvisAudio';
 
 export default function MorningBriefingScreen() {
-  const { navigate, goBack, theme, showToast, user, tasks } = useApp();
+  const { navigate, goBack, theme, showToast, user, tasks, habits, profile } = useApp();
   const isDark = theme === 'dark';
   const now = useCurrentDateTime();
   const firstName = user?.fullName ? user.fullName.split(' ')[0] : '';
@@ -11,40 +12,54 @@ export default function MorningBriefingScreen() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [speed, setSpeed] = useState('1x');
   const speeds = ['1x', '1.25x', '1.5x'];
+  const mountedRef = useRef(true);
+  const playIdRef = useRef(0);
 
   const pendingTasks = (tasks || []).filter((t) => !['completed', 'cancelled', 'skipped'].includes(t.status));
-  const topTitles = pendingTasks.slice(0, 3).map((t) => t.title).join(', ');
+  const topTitles = pendingTasks
+    .slice(0, 4)
+    .map((t) => (t.scheduledTime ? `${t.title} at ${t.scheduledTime}` : t.title))
+    .join(', ');
+  const topStreak = (habits || []).reduce((m, h) => Math.max(m, Number(h.streakCurrent) || 0), 0);
+  const streakNote = topStreak > 0 ? ` Your best habit streak is holding strong at ${topStreak} days.` : '';
 
   const transcriptText =
     pendingTasks.length === 0
-      ? `${getGreeting(now)}${firstName ? ` ${firstName}` : ''}. Today is ${formatFullDate(now)}. You currently have no pending tasks scheduled.`
-      : `${getGreeting(now)}${firstName ? ` ${firstName}` : ''}. Today is ${formatFullDate(now)}. You have ${pendingTasks.length} pending ${pendingTasks.length === 1 ? 'task' : 'tasks'}${topTitles ? `, starting with ${topTitles}` : ''}.`;
+      ? `${getGreeting(now)}${firstName ? ` ${firstName}` : ''}! Today is ${formatFullDate(now)}. You're completely clear right now with no pending tasks.${streakNote}`
+      : `${getGreeting(now)}${firstName ? ` ${firstName}` : ''}! Today is ${formatFullDate(now)}. You've got ${pendingTasks.length} pending ${pendingTasks.length === 1 ? 'task' : 'tasks'}${topTitles ? `: ${topTitles}` : ''}.${streakNote} Let's knock 'em out one by one!`;
 
   const stopSpeech = useCallback(() => {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-    }
-    setIsPlaying(false);
+    playIdRef.current += 1;
+    stopJarvisSpeech();
+    if (mountedRef.current) setIsPlaying(false);
   }, []);
 
-  useEffect(() => () => stopSpeech(), [stopSpeech]);
-
-  const speakWithRate = (rateStr) => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      showToast('Speech synthesis is unavailable in this browser');
-      return;
-    }
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(transcriptText);
-    utterance.rate = parseFloat(rateStr) || 1;
-    utterance.onend = () => setIsPlaying(false);
-    utterance.onerror = (e) => {
-      if (e && (e.error === 'canceled' || e.error === 'interrupted')) return;
-      setIsPlaying(false);
-      showToast('Could not play audio briefing');
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      playIdRef.current += 1;
+      stopJarvisSpeech();
     };
-    window.speechSynthesis.speak(utterance);
+  }, []);
+
+  const speakWithRate = async (rateStr) => {
+    const myId = playIdRef.current + 1;
+    playIdRef.current = myId;
+    const rate = parseFloat(rateStr) || 0.98;
+    const ttsLang = profile?.replyLanguage === 'hi' ? 'hi-IN' : 'en-IN';
     setIsPlaying(true);
+    try {
+      await speakJarvisReply(transcriptText, { language: ttsLang, enabled: true, rate });
+    } catch {
+      if (mountedRef.current && playIdRef.current === myId) {
+        showToast('Could not play audio briefing');
+      }
+    } finally {
+      if (mountedRef.current && playIdRef.current === myId) {
+        setIsPlaying(false);
+      }
+    }
   };
 
   const togglePlay = () => {
