@@ -8,6 +8,7 @@ import {
   speakJarvisReply,
   stopJarvisSpeech,
   matchWakeWord,
+  isWhisperHallucination,
 } from '../utils/jarvisAudio';
 
 export default function TalkToDallsScreen() {
@@ -241,8 +242,8 @@ export default function TalkToDallsScreen() {
           const res = await aiApi.transcribe(base64, mimeType, langMap[profile?.replyLanguage] || 'auto');
           const rawText = String(res?.text || '').trim();
           if (!jarvisActiveRef.current) return;
-          if (!rawText) {
-            setTimeout(() => runJarvisTurn(), 300);
+          if (!rawText || isWhisperHallucination(rawText)) {
+            setTimeout(() => runJarvisTurn(), 450);
             return;
           }
           setLastHeard(rawText);
