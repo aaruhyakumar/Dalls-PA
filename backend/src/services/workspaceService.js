@@ -529,12 +529,20 @@ exports.getUserStats = async (userId) => {
   const sessions = sessionsRes.data || [];
 
   const now = new Date();
-  const todayKey = now.toISOString().slice(0, 10);
+  const tz = 'Asia/Kolkata';
+  const toLocalKey = (val) => {
+    try {
+      return new Date(val).toLocaleDateString('en-CA', { timeZone: tz });
+    } catch {
+      return new Date(val).toISOString().slice(0, 10);
+    }
+  };
+  const todayKey = toLocalKey(now);
   const weekCutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
 
   const completedTasks = tasks.filter((t) => t.status === 'completed');
   const tasksCompletedToday = completedTasks.filter(
-    (t) => t.completedAt && new Date(t.completedAt).toISOString().slice(0, 10) === todayKey
+    (t) => t.completedAt && toLocalKey(t.completedAt) === todayKey
   ).length;
   const tasksCompletedThisWeek = completedTasks.filter(
     (t) => t.completedAt && new Date(t.completedAt).getTime() >= weekCutoff
