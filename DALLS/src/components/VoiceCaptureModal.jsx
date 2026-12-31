@@ -501,10 +501,10 @@ export default function VoiceCaptureModal() {
           </label>
           <textarea
             id="voice-transcript-input"
-            rows={2}
+            rows={3}
             value={transcript}
             onChange={(e) => setTranscript(e.target.value)}
-            placeholder='Try: "Add gym at 6 PM", "Spent 120 on coffee", "Mark gym done", or "What’s on my plate?"'
+            placeholder='Try: "Add gym at 6 PM", "Spent 120 on coffee", or "What’s on my plate?"'
             className="w-full bg-black/20 rounded-xl p-2.5 font-title text-sm text-on-violet text-center outline-none resize-none placeholder:text-white/60"
           />
 
