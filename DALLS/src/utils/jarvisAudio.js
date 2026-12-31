@@ -41,9 +41,9 @@ export async function startInAppVoiceRecording({
   onLevel,
   onComplete,
   onError,
-  silenceMs = 1400,
-  maxMs = 15000,
-  speechThreshold = 0.028,
+  silenceMs = 1300,
+  maxMs = 12000,
+  speechThreshold = 0.014,
 } = {}) {
   if (!canRecordInApp()) {
     onError?.('In-app recorder unavailable');
@@ -303,7 +303,29 @@ export async function speakJarvisReply(text, { language = 'en-IN', enabled = tru
  */
 export function matchWakeWord(rawText) {
   const clean = String(rawText || '').trim();
-  const re = /^(?:hey|hi|ok|okay|yo)?[\s,]*\b(?:dalls|dolls|dals|darls|jarvis)\b[\s,.:!?-]*/i;
-  if (!re.test(clean)) return { matched: false, command: '' };
-  return { matched: true, command: clean.replace(re, '').trim() };
+  // Match "Hey DALLS", "DALLS AI", "OK Dalls", "Jarvis", and common Whisper spellings
+  const re = /(?:^|\b)(?:hey|hi|ok|okay|yo|hello|a)?[\s,.:!?-]*(?:dalls|dolls|dals|darls|dallas|doll|dol|dols|dhals|dhal|dials|jarvis)(?:[\s,.:!?-]+ai\b)?[\s,.:!?-]*/i;
+  const m = clean.match(re);
+  if (!m) return { matched: false, command: '' };
+  const after = clean.slice(m.index + m[0].length).trim();
+  return { matched: true, command: after };
+}
+
+const WAKE_ENABLED_KEY = 'dalls_wake_word_enabled_v1';
+
+export function isWakeWordEnabled() {
+  try {
+    return localStorage.getItem(WAKE_ENABLED_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+export function setWakeWordEnabled(enabled) {
+  try {
+    localStorage.setItem(WAKE_ENABLED_KEY, enabled ? 'true' : 'false');
+    window.dispatchEvent(new CustomEvent('dalls:wake-setting', { detail: { enabled: Boolean(enabled) } }));
+  } catch {
+    // ignore storage errors
+  }
 }
