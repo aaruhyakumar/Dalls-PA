@@ -408,12 +408,21 @@ Examples:
         : `You've spent ${total.toFixed(0)} rupees across ${list.length} expense${list.length === 1 ? '' : 's'} this month.`;
       return { intent: 'query', parsed: { intent: 'query', topic, total, count: list.length }, spokenReply: reply, createdTask: null, createdExpense: null, createdItem: null };
     }
-    const todayKey = new Date().toISOString().slice(0, 10);
-    const todayActive = active.filter((t) => !t.scheduledDate || String(t.scheduledDate).slice(0, 10) <= todayKey);
-    const topTitles = todayActive.slice(0, 3).map((t) => t.title).join(', ');
+    const todayKey = new Date().toLocaleDateString('en-CA', { timeZone: profile?.timezone || 'Asia/Kolkata' });
+    const todayActive = active.filter((t) => {
+      if (!t.scheduledDate) return true;
+      const d = new Date(t.scheduledDate);
+      if (Number.isNaN(d.getTime())) return String(t.scheduledDate).slice(0, 10) <= todayKey;
+      return d.toLocaleDateString('en-CA', { timeZone: profile?.timezone || 'Asia/Kolkata' }) <= todayKey;
+    });
+    const spokenItems = todayActive
+      .slice(0, 5)
+      .map((t) => (t.scheduledTime ? `${t.title} at ${t.scheduledTime}` : t.title));
+    const topTitles = spokenItems.join(', ');
+    const more = todayActive.length > 5 ? `, plus ${todayActive.length - 5} more` : '';
     const reply = todayActive.length === 0
-      ? 'Your plate is completely clear right now.'
-      : `You have ${todayActive.length} task${todayActive.length === 1 ? '' : 's'} to focus on: ${topTitles}.`;
+      ? "You're completely free today, mate — nothing on your plate right now!"
+      : `You've got ${todayActive.length} thing${todayActive.length === 1 ? '' : 's'} today: ${topTitles}${more}. Want me to help knock one out first?`;
     return { intent: 'query', parsed: { intent: 'query', topic: 'today', count: todayActive.length, topTitles }, spokenReply: reply, createdTask: null, createdExpense: null, createdItem: null };
   }
 
