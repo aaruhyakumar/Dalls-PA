@@ -2,6 +2,13 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { aiApi } from '../services/api';
 import VoiceButton from '../components/VoiceButton';
+import {
+  canRecordInApp,
+  startInAppVoiceRecording,
+  speakJarvisReply,
+  stopJarvisSpeech,
+  matchWakeWord,
+} from '../utils/jarvisAudio';
 
 export default function TalkToDallsScreen() {
   const {
@@ -15,6 +22,7 @@ export default function TalkToDallsScreen() {
     setSelectedTask,
     activeChatSessionId,
     setActiveChatSessionId,
+    profile,
   } = useApp();
   const isDark = theme === 'dark';
   const [inputText, setInputText] = useState('');
@@ -22,9 +30,34 @@ export default function TalkToDallsScreen() {
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [sending, setSending] = useState(false);
   const [messages, setMessages] = useState([]);
+  const [jarvisActive, setJarvisActive] = useState(false);
+  const [wakeWordOnly, setWakeWordOnly] = useState(false);
+  const [jarvisPhase, setJarvisPhase] = useState('idle'); // idle | listening | transcribing | thinking | speaking
+  const [jarvisLevel, setJarvisLevel] = useState(0);
+  const jarvisActiveRef = useRef(false);
+  const wakeWordOnlyRef = useRef(false);
+  const jarvisRecRef = useRef(null);
   const messagesEndRef = useRef(null);
   const scrollTimerRef = useRef(null);
   const skipNextHistoryFetchRef = useRef(false);
+
+  useEffect(() => { wakeWordOnlyRef.current = wakeWordOnly; }, [wakeWordOnly]);
+
+  const stopJarvisLoop = () => {
+    jarvisActiveRef.current = false;
+    setJarvisActive(false);
+    setJarvisPhase('idle');
+    setJarvisLevel(0);
+    if (jarvisRecRef.current) {
+      jarvisRecRef.current.cancel?.();
+      jarvisRecRef.current = null;
+    }
+    stopJarvisSpeech();
+  };
+
+  useEffect(() => () => {
+    stopJarvisLoop();
+  }, []);
 
   const scheduleScroll = () => {
     if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
@@ -161,12 +194,100 @@ export default function TalkToDallsScreen() {
 
       setMessages((prev) => [...prev, ...additions]);
       scheduleScroll();
+      return data.reply || '';
     } catch (err) {
       setMessages((prev) => prev.map((m) => (m.id === userMsgId ? { ...m, failed: true } : m)));
       showToast(err.message || 'Could not reach Dalls AI');
+      return '';
     } finally {
       setSending(false);
     }
+  };
+
+  const runJarvisTurn = async () => {
+    if (!jarvisActiveRef.current) return;
+    setJarvisPhase('listening');
+    setJarvisLevel(0);
+
+    const session = await startInAppVoiceRecording({
+      silenceMs: 1400,
+      maxMs: 14000,
+      onLevel: (lvl) => setJarvisLevel(lvl),
+      onError: (msg) => {
+        showToast(msg);
+        stopJarvisLoop();
+      },
+      onComplete: async ({ base64, mimeType, hadSpeech }) => {
+        jarvisRecRef.current = null;
+        setJarvisLevel(0);
+        if (!jarvisActiveRef.current) return;
+        if (!base64 || !hadSpeech) {
+          setTimeout(() => runJarvisTurn(), 350);
+          return;
+        }
+        setJarvisPhase('transcribing');
+        try {
+          const langMap = { hi: 'hi', te: 'te', en: 'en', auto: 'auto' };
+          const res = await aiApi.transcribe(base64, mimeType, langMap[profile?.replyLanguage] || 'auto');
+          const rawText = String(res?.text || '').trim();
+          if (!jarvisActiveRef.current) return;
+          if (!rawText) {
+            setTimeout(() => runJarvisTurn(), 300);
+            return;
+          }
+          let command = rawText;
+          if (wakeWordOnlyRef.current) {
+            const wake = matchWakeWord(rawText);
+            if (!wake.matched) {
+              setTimeout(() => runJarvisTurn(), 300);
+              return;
+            }
+            command = wake.command || 'What is on my plate today?';
+          }
+          setJarvisPhase('thinking');
+          const reply = await handleSend(command);
+          if (!jarvisActiveRef.current) return;
+          if (reply) {
+            setJarvisPhase('speaking');
+            const ttsLang = profile?.replyLanguage === 'hi' ? 'hi-IN' : 'en-IN';
+            await speakJarvisReply(reply, { language: ttsLang, enabled: true });
+          }
+          if (jarvisActiveRef.current) {
+            setTimeout(() => runJarvisTurn(), 250);
+          }
+        } catch (err) {
+          if (jarvisActiveRef.current) {
+            showToast(err.message || 'Voice turn failed');
+            setTimeout(() => runJarvisTurn(), 900);
+          }
+        }
+      },
+    });
+    if (session && jarvisActiveRef.current) {
+      jarvisRecRef.current = session;
+    } else if (!session) {
+      stopJarvisLoop();
+    }
+  };
+
+  const toggleJarvisMode = () => {
+    if (jarvisActive) {
+      stopJarvisLoop();
+      return;
+    }
+    if (!isAuthenticated) {
+      showToast('Log in to use Jarvis Mode');
+      navigate('login');
+      return;
+    }
+    if (!canRecordInApp()) {
+      showToast('In-app recorder unavailable — using Voice Capture');
+      openVoiceCapture();
+      return;
+    }
+    jarvisActiveRef.current = true;
+    setJarvisActive(true);
+    runJarvisTurn();
   };
 
   return (
@@ -331,6 +452,54 @@ export default function TalkToDallsScreen() {
       </main>
 
       <footer className="flex flex-col gap-3 pt-3">
+        {/* Hands-Free Jarvis Mode Bar */}
+        <div className={`rounded-2xl p-2.5 border flex items-center justify-between gap-2 ${
+          jarvisActive
+            ? 'bg-[#5B45E8] border-[#5B45E8] text-white shadow-lg'
+            : isDark ? 'bg-[#1E1D1A] border-[#3A3935]' : 'bg-white border-[#E3DAC4]'
+        }`}>
+          <button
+            type="button"
+            onClick={toggleJarvisMode}
+            className="flex items-center gap-2 min-h-[38px] px-2 flex-1 text-left"
+          >
+            <span className={`material-symbols-outlined text-[20px] ${jarvisActive ? 'text-[#FFD34D]' : 'text-[#5B45E8]'}`} aria-hidden="true">
+              {jarvisActive ? 'graphic_eq' : 'record_voice_over'}
+            </span>
+            <span className="font-label text-xs font-bold truncate">
+              {jarvisActive
+                ? jarvisPhase === 'listening'
+                  ? wakeWordOnly ? 'Say "Hey Dalls"...' : 'Jarvis listening...'
+                  : jarvisPhase === 'transcribing' ? 'Transcribing...'
+                  : jarvisPhase === 'thinking' ? 'Thinking...'
+                  : 'Speaking...'
+                : 'Start Jarvis Mode (Hands-Free)'}
+            </span>
+          </button>
+          {jarvisActive && jarvisPhase === 'listening' && (
+            <div className="flex items-center gap-0.5 h-6 pr-1" aria-hidden="true">
+              {[0.5, 1, 0.7].map((m, idx) => (
+                <span
+                  key={idx}
+                  className="w-1 rounded-full bg-[#FFD34D] transition-all duration-75"
+                  style={{ height: `${Math.max(5, Math.round(jarvisLevel * 22 * m))}px` }}
+                />
+              ))}
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setWakeWordOnly((v) => !v)}
+            className={`min-h-[34px] px-2.5 rounded-full text-[11px] font-bold border shrink-0 ${
+              wakeWordOnly
+                ? jarvisActive ? 'bg-[#FFD34D] border-[#FFD34D] text-[#14130F]' : 'bg-[#5B45E8] border-[#5B45E8] text-white'
+                : jarvisActive ? 'border-white/40 text-white' : isDark ? 'border-[#3A3935] text-[#C8C3B8]' : 'border-[#E3DAC4] text-[#5E5A52]'
+            }`}
+          >
+            Hey Dalls
+          </button>
+        </div>
+
         <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
           {quickChips.map((chip) => (
             <button
