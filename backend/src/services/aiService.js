@@ -3,8 +3,20 @@ const supabase = require('./supabaseClient');
 const taskService = require('./taskService');
 const areaService = require('./areaService');
 const expenseService = require('./expenseService');
+const habitsService = require('./habitsService');
+const goalsService = require('./goalsService');
 const workspaceService = require('./workspaceService');
 const handleDatabaseError = require('../utils/handleDatabaseError');
+
+const safeCall = async (fn, fallback) => {
+  try {
+    const out = await fn();
+    return out === undefined || out === null ? fallback : out;
+  } catch {
+    return fallback;
+  }
+};
+const asArray = (val, key) => (Array.isArray(val) ? val : Array.isArray(val?.[key]) ? val[key] : []);
 
 const VALID_PRIORITIES = new Set(['low', 'medium', 'high', 'urgent']);
 const VALID_EXPENSE_CATEGORIES = new Set([
@@ -20,7 +32,44 @@ const getAIConfig = () => ({
   ollamaModel: process.env.OLLAMA_MODEL || 'llama3.1:8b',
 });
 
-const sanitizeParsedTask = (rawTask, areas, fallbackTitle = '') => {
+const getUserTimeZone = (profile) => {
+  const tz = profile?.timezone || 'Asia/Kolkata';
+  try {
+    Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(new Date());
+    return tz;
+  } catch {
+    return 'Asia/Kolkata';
+  }
+};
+
+const getLocalDateKey = (date = new Date(), tz = 'Asia/Kolkata') => {
+  try {
+    return new Date(date).toLocaleDateString('en-CA', { timeZone: tz });
+  } catch {
+    return new Date(date).toISOString().slice(0, 10);
+  }
+};
+
+const getLocalContext = (profile = null) => {
+  const tz = getUserTimeZone(profile);
+  const now = new Date();
+  const dateKey = getLocalDateKey(now, tz);
+  const monthKey = dateKey.slice(0, 7);
+  const timeStr = now.toLocaleTimeString('en-GB', {
+    timeZone: tz,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+  const weekday = now.toLocaleDateString('en-US', { timeZone: tz, weekday: 'long' });
+  const hour = Number(timeStr.split(':')[0]) || 0;
+  return { tz, now, dateKey, monthKey, timeStr, weekday, hour };
+};
+
+const shiftDateKey = (dayOffset = 0, tz = 'Asia/Kolkata') =>
+  getLocalDateKey(new Date(Date.now() + dayOffset * 24 * 60 * 60 * 1000), tz);
+
+const sanitizeParsedTask = (rawTask, areas, fallbackTitle = '', tz = 'Asia/Kolkata') => {
   const title = typeof rawTask?.title === 'string' && rawTask.title.trim()
     ? rawTask.title.trim().slice(0, 200)
     : fallbackTitle.trim().slice(0, 200);
@@ -47,13 +96,17 @@ const sanitizeParsedTask = (rawTask, areas, fallbackTitle = '') => {
     (a) => a.name.toLowerCase() === String(rawTask?.area || '').toLowerCase().trim()
   );
 
-  const scheduledDate = new Date(Date.now() + dayOffset * 24 * 60 * 60 * 1000).toISOString();
+  const localDayKey = shiftDateKey(dayOffset, tz);
+  const scheduledDate = new Date(`${localDayKey}T${scheduledTime || '09:00'}:00+05:30`);
+  const scheduledIso = Number.isNaN(scheduledDate.getTime())
+    ? new Date(Date.now() + dayOffset * 24 * 60 * 60 * 1000).toISOString()
+    : scheduledDate.toISOString();
 
   return {
     title,
     areaId: matchedArea?.id || null,
     area: matchedArea?.name || String(rawTask?.area || 'Personal'),
-    scheduledDate,
+    scheduledDate: scheduledIso,
     scheduledTime,
     durationMinutes,
     priority,
@@ -264,6 +317,7 @@ exports.transcribeAudio = async (base64Audio, { mimeType = 'audio/webm', languag
  * query, start_focus, or navigate — always with a crisp spokenReply.
  */
 exports.parseVoiceToTask = async (userId, transcript, autoCreate = false, profile = null) => {
+  const ctx = getLocalContext(profile);
   const [areas, tasksRes] = await Promise.all([
     areaService.listAreas(userId),
     Promise.resolve(taskService.listTasks(userId, { limit: 60 })).catch(() => ({ tasks: [] })),
@@ -277,11 +331,13 @@ exports.parseVoiceToTask = async (userId, transcript, autoCreate = false, profil
   const guidance = buildProfileGuidance(profile);
 
   const systemPrompt = `You are DALLS — NOT a robotic AI bot, you are the user's loyal, chill, witty best mate who happens to be crazy good at keeping their life organized. Classify the user's voice/text input (English, Hinglish, or Telugu-English) into ONE intent.${guidance}
+Current local time: ${ctx.weekday}, ${ctx.dateKey}, ${ctx.timeStr} (${ctx.tz}). Use this exact time to compute dayOffset and scheduledTime.
 Current active tasks: [${activeTaskTitles.join('; ')}]
 
 Voice vibe rules for "spokenReply":
 - Sound like a real close friend talking out loud — warm, casual, relaxed, contractions ("I'm", "you've", "let's"), 1 punchy natural sentence.
 - NEVER say "As an AI", "Task created successfully", or robotic phrasing.
+- Never invent tasks, expenses, streaks, or promises.
 - Examples: "On it, mate — gym's locked for 6 PM!", "Boom, logged 120 bucks on coffee.", "Nice! Crossed gym off — easy win.", "Pushed call mom to tomorrow morning, got your back.", "Lock-in time! 25 minutes on the clock, let's go.", "Pulling up expenses for you."
 
 Return ONLY valid JSON with:
@@ -296,17 +352,20 @@ Intent schemas:
 - "study": { title }
 - "complete_task": { taskQuery: exact or partial title of the active task to mark done }
 - "snooze_task": { taskQuery: task title to reschedule, delayHours (int, e.g. 1), dayOffset (int|null, e.g. 1 for tomorrow), scheduledTime ("HH:MM"|null) }
-- "query": { topic: "today" | "spending" | "summary" }
+- "query": { topic: "today" | "spending" | "habits" | "goals" | "promises" | "summary" }
 - "start_focus": { minutes (int, default 25) }
 - "navigate": { view: one of [${Array.from(VALID_NAV_VIEWS).join(', ')}] }
 
 Examples:
-- "Mark gym done" -> {"intent":"complete_task","taskQuery":"gym","spokenReply":"Marking gym done."}
-- "Push call mom to tomorrow" -> {"intent":"snooze_task","taskQuery":"call mom","dayOffset":1,"scheduledTime":"09:00","spokenReply":"Moved call mom to tomorrow."}
+- "Mark gym done" -> {"intent":"complete_task","taskQuery":"gym","spokenReply":"Nice! Crossed gym off for you."}
+- "Push call mom to tomorrow" -> {"intent":"snooze_task","taskQuery":"call mom","dayOffset":1,"scheduledTime":"09:00","spokenReply":"Pushed call mom to tomorrow morning."}
 - "What's on my plate today?" -> {"intent":"query","topic":"today"}
 - "How much did I spend this month?" -> {"intent":"query","topic":"spending"}
-- "Start a 25 minute focus timer" -> {"intent":"start_focus","minutes":25,"spokenReply":"Starting a 25-minute focus session."}
-- "Open expenses" -> {"intent":"navigate","view":"expenses","spokenReply":"Opening expenses."}`;
+- "How are my habits going?" -> {"intent":"query","topic":"habits"}
+- "Any pending promises?" -> {"intent":"query","topic":"promises"}
+- "How's my day looking overall?" -> {"intent":"query","topic":"summary"}
+- "Start a 25 minute focus timer" -> {"intent":"start_focus","minutes":25,"spokenReply":"Lock-in time — 25 minutes on the clock!"}
+- "Open expenses" -> {"intent":"navigate","view":"expenses","spokenReply":"Pulling up expenses for you."}`;
 
   const raw = await callLLM(
     [
@@ -399,22 +458,107 @@ Examples:
   if (intent === 'query') {
     const topic = String(parsedRaw?.topic || 'today').toLowerCase();
     const active = allTasks.filter((t) => !['completed', 'cancelled', 'skipped'].includes(t.status));
-    if (topic === 'spending') {
-      const monthKey = new Date().toISOString().slice(0, 7);
-      const list = await expenseService.listExpenses(userId, { month: monthKey }).catch(() => []);
-      const total = list.reduce((s, e) => s + (Number(e.amount) || 0), 0);
-      const reply = list.length === 0
-        ? "You haven't logged any expenses this month yet."
-        : `You've spent ${total.toFixed(0)} rupees across ${list.length} expense${list.length === 1 ? '' : 's'} this month.`;
-      return { intent: 'query', parsed: { intent: 'query', topic, total, count: list.length }, spokenReply: reply, createdTask: null, createdExpense: null, createdItem: null };
-    }
-    const todayKey = new Date().toLocaleDateString('en-CA', { timeZone: profile?.timezone || 'Asia/Kolkata' });
+    const todayKey = ctx.dateKey;
     const todayActive = active.filter((t) => {
       if (!t.scheduledDate) return true;
       const d = new Date(t.scheduledDate);
       if (Number.isNaN(d.getTime())) return String(t.scheduledDate).slice(0, 10) <= todayKey;
-      return d.toLocaleDateString('en-CA', { timeZone: profile?.timezone || 'Asia/Kolkata' }) <= todayKey;
+      return getLocalDateKey(d, ctx.tz) <= todayKey;
     });
+
+    if (topic === 'spending') {
+      const list = await expenseService.listExpenses(userId, { month: ctx.monthKey }).catch(() => []);
+      const total = list.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+      const reply = list.length === 0
+        ? "You haven't logged a single rupee this month yet, mate — wallet's looking safe!"
+        : `You've spent ${total.toFixed(0)} rupees across ${list.length} expense${list.length === 1 ? '' : 's'} this month.`;
+      return { intent: 'query', parsed: { intent: 'query', topic, total, count: list.length }, spokenReply: reply, createdTask: null, createdExpense: null, createdItem: null };
+    }
+
+    if (topic === 'habits') {
+      const habits = asArray(await safeCall(() => habitsService.listHabits(userId, { limit: 10 }), []), 'habits');
+      if (habits.length === 0) {
+        return {
+          intent: 'query',
+          parsed: { intent: 'query', topic, count: 0 },
+          spokenReply: "You don't have any habits set up yet. Want to add one?",
+          createdTask: null, createdExpense: null, createdItem: null,
+        };
+      }
+      const listText = habits.slice(0, 4).map((h) => `${h.name} at ${Number(h.streakCurrent) || 0} days`).join(', ');
+      return {
+        intent: 'query',
+        parsed: { intent: 'query', topic, count: habits.length },
+        spokenReply: `Here are your streaks: ${listText}. Keep it rolling, mate!`,
+        createdTask: null, createdExpense: null, createdItem: null,
+      };
+    }
+
+    if (topic === 'goals') {
+      const goals = asArray(await safeCall(() => goalsService.listGoals(userId, { status: 'active', limit: 6 }), []), 'goals');
+      if (goals.length === 0) {
+        return {
+          intent: 'query',
+          parsed: { intent: 'query', topic, count: 0 },
+          spokenReply: "No active goals yet — want to set a target to chase?",
+          createdTask: null, createdExpense: null, createdItem: null,
+        };
+      }
+      const gText = goals.slice(0, 3).map((g) => {
+        const pct = Number(g.progressTarget) > 0 ? Math.round((Number(g.progressCurrent || 0) / Number(g.progressTarget)) * 100) : 0;
+        return `${g.title} at ${pct}%`;
+      }).join(', ');
+      return {
+        intent: 'query',
+        parsed: { intent: 'query', topic, count: goals.length },
+        spokenReply: `You've got ${goals.length} active goal${goals.length === 1 ? '' : 's'}: ${gText}.`,
+        createdTask: null, createdExpense: null, createdItem: null,
+      };
+    }
+
+    if (topic === 'promises') {
+      const allPromises = asArray(await safeCall(() => workspaceService.listIdeas(userId, { category: 'promise' }), []), 'ideas');
+      const promises = allPromises.filter((p) => p.status !== 'done');
+      if (promises.length === 0) {
+        return {
+          intent: 'query',
+          parsed: { intent: 'query', topic, count: 0 },
+          spokenReply: "Zero pending promises — you're all caught up with everyone!",
+          createdTask: null, createdExpense: null, createdItem: null,
+        };
+      }
+      const pText = promises.slice(0, 4).map((p) => p.title).join(', ');
+      return {
+        intent: 'query',
+        parsed: { intent: 'query', topic, count: promises.length },
+        spokenReply: `You've got ${promises.length} open promise${promises.length === 1 ? '' : 's'}: ${pText}.`,
+        createdTask: null, createdExpense: null, createdItem: null,
+      };
+    }
+
+    if (topic === 'summary') {
+      const [expensesList, habitsRaw, promisesRaw] = await Promise.all([
+        safeCall(() => expenseService.listExpenses(userId, { month: ctx.monthKey }), []),
+        safeCall(() => habitsService.listHabits(userId, { limit: 10 }), []),
+        safeCall(() => workspaceService.listIdeas(userId, { category: 'promise' }), []),
+      ]);
+      const spent = asArray(expensesList, 'expenses').reduce((s, e) => s + (Number(e.amount) || 0), 0);
+      const bestStreak = asArray(habitsRaw, 'habits').reduce((m, h) => Math.max(m, Number(h.streakCurrent) || 0), 0);
+      const openPromises = asArray(promisesRaw, 'ideas').filter((p) => p.status !== 'done').length;
+      const parts = [
+        todayActive.length === 0 ? 'zero tasks today' : `${todayActive.length} task${todayActive.length === 1 ? '' : 's'} today`,
+        spent > 0 ? `${spent.toFixed(0)} rupees spent this month` : 'no spending logged this month',
+      ];
+      if (bestStreak > 0) parts.push(`best habit streak at ${bestStreak} days`);
+      if (openPromises > 0) parts.push(`${openPromises} open promise${openPromises === 1 ? '' : 's'}`);
+      return {
+        intent: 'query',
+        parsed: { intent: 'query', topic: 'summary', count: todayActive.length, spent, bestStreak, openPromises },
+        spokenReply: `Quick rundown, mate: ${parts.join(', ')}.`,
+        createdTask: null, createdExpense: null, createdItem: null,
+      };
+    }
+
     const spokenItems = todayActive
       .slice(0, 5)
       .map((t) => (t.scheduledTime ? `${t.title} at ${t.scheduledTime}` : t.title));
@@ -463,7 +607,7 @@ Examples:
     const dayOffset = Number.isFinite(Number(parsedRaw?.dayOffset))
       ? Math.max(-365, Math.min(7, Math.round(Number(parsedRaw.dayOffset))))
       : 0;
-    const dateKey = new Date(Date.now() + dayOffset * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const dateKey = shiftDateKey(dayOffset, ctx.tz);
     const categoryCandidate = String(parsedRaw?.category || 'other').toLowerCase().trim();
     const category = VALID_EXPENSE_CATEGORIES.has(categoryCandidate) ? categoryCandidate : 'other';
     const title = typeof parsedRaw?.title === 'string' && parsedRaw.title.trim()
@@ -580,7 +724,7 @@ Examples:
     };
   }
 
-  const sanitized = sanitizeParsedTask(parsedRaw, areas, transcript) || {
+  const sanitized = sanitizeParsedTask(parsedRaw, areas, transcript, ctx.tz) || {
     title: transcript.trim().slice(0, 80),
     areaId: null,
     area: 'Personal',
@@ -634,39 +778,100 @@ exports.draftText = async (userId, prompt, profile = null) => {
  * Conversational AI assistant with task awareness & optional task creation
  */
 exports.chatWithDalls = async (userId, message, sessionId, options = {}) => {
-  const { persist = true, allowActions = true, profile = null } = options;
+  const { persist = true, allowActions = true, profile = null, userName = '' } = options;
   const activeSessionId = sessionId || randomUUID();
+  const ctx = getLocalContext(profile);
+  const firstName = String(userName || '').trim().split(/\s+/)[0] || '';
 
-  const [pendingRes, areaList] = await Promise.all([
-    taskService.listTasks(userId, { pendingOnly: true, limit: 15 }),
-    areaService.listAreas(userId),
+  const [pendingRes, areaList, habitsRaw, goalsRaw, expensesList, promisesRaw, logsRaw] = await Promise.all([
+    safeCall(() => taskService.listTasks(userId, { pendingOnly: true, limit: 25 }), { tasks: [] }),
+    safeCall(() => areaService.listAreas(userId), []),
+    safeCall(() => habitsService.listHabits(userId, { limit: 10 }), []),
+    safeCall(() => goalsService.listGoals(userId, { status: 'active', limit: 6 }), []),
+    safeCall(() => expenseService.listExpenses(userId, { month: ctx.monthKey }), []),
+    safeCall(() => workspaceService.listIdeas(userId, { category: 'promise' }), []),
+    safeCall(() => workspaceService.listDailyLogs(userId, 1), []),
   ]);
 
-  const tasks = Array.isArray(pendingRes) ? pendingRes : (pendingRes?.tasks || []);
-  const areas = Array.isArray(areaList) ? areaList : [];
+  const tasks = asArray(pendingRes, 'tasks');
+  const areas = asArray(areaList, 'areas');
   const pendingTasks = tasks
     .filter((t) => !['completed', 'cancelled', 'skipped'].includes(t.status))
-    .slice(0, 15);
-  const taskSummary = pendingTasks.length
-    ? pendingTasks
-        .map(
-          (t) =>
-            `- ${t.title} [${t.areas?.name || 'Personal'}, ${t.priority}, ${t.scheduledTime || 'unscheduled'}]`
-        )
-        .join('\n')
-    : 'No pending tasks.';
+    .slice(0, 20);
+  const taskLines = pendingTasks.map((t) => {
+    const dayKey = t.scheduledDate ? getLocalDateKey(t.scheduledDate, ctx.tz) : '';
+    const bucket = !dayKey ? 'unscheduled' : dayKey < ctx.dateKey ? 'OVERDUE' : dayKey === ctx.dateKey ? 'TODAY' : dayKey;
+    return `- [${bucket}] ${t.title} (${t.areas?.name || 'Personal'}, ${t.priority}${t.scheduledTime ? `, ${t.scheduledTime}` : ''})`;
+  });
+  const taskSummary = taskLines.length ? taskLines.join('\n') : 'No pending tasks.';
+
+  const habits = asArray(habitsRaw, 'habits');
+  const habitsSummary = habits.length
+    ? habits.map((h) => `- ${h.name}: ${Number(h.streakCurrent) || 0}d streak (best ${Number(h.streakBest) || 0}d)`).join('\n')
+    : 'No habits tracked yet.';
+
+  const goals = asArray(goalsRaw, 'goals');
+  const goalsSummary = goals.length
+    ? goals.map((g) => {
+      const pct = Number(g.progressTarget) > 0 ? Math.round((Number(g.progressCurrent || 0) / Number(g.progressTarget)) * 100) : 0;
+      return `- ${g.title}: ${pct}% (${g.progressCurrent || 0}/${g.progressTarget || 0})`;
+    }).join('\n')
+    : 'No active goals yet.';
+
+  const expenses = asArray(expensesList, 'expenses');
+  const monthSpent = expenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+  const catTotals = {};
+  for (const e of expenses) {
+    const c = e.category || 'other';
+    catTotals[c] = (catTotals[c] || 0) + (Number(e.amount) || 0);
+  }
+  const topCats = Object.entries(catTotals)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([c, v]) => `${c}: ₹${v.toFixed(0)}`)
+    .join(', ');
+  const recentExp = expenses.slice(0, 3).map((e) => `${e.title} ₹${Number(e.amount).toFixed(0)}`).join(', ');
+  const expenseSummary = expenses.length
+    ? `₹${monthSpent.toFixed(0)} across ${expenses.length} expenses this month${topCats ? ` (${topCats})` : ''}${recentExp ? `. Recent: ${recentExp}` : ''}.`
+    : 'No expenses logged this month.';
+
+  const promises = asArray(promisesRaw, 'ideas').filter((p) => p.status !== 'done').slice(0, 8);
+  const promisesSummary = promises.length
+    ? promises.map((p) => `- ${p.title} [${p.status}]`).join('\n')
+    : 'No open promises.';
+
+  const latestLog = asArray(logsRaw, 'logs')[0] || null;
+  const moodSummary = latestLog
+    ? `Latest log (${String(latestLog.date || '').slice(0, 10)}): mood=${latestLog.mood || 'n/a'}, energy=${latestLog.energy || 'n/a'}${latestLog.note ? `, note="${String(latestLog.note).slice(0, 120)}"` : ''}`
+    : 'No daily mood log yet.';
 
   const guidance = buildProfileGuidance(profile);
-  const systemPrompt = `You are DALLS — NOT a stiff corporate AI assistant, you are the user's real, loyal, chill best mate who genuinely cares about them and helps keep their day on track.${guidance}
+  const systemPrompt = `You are DALLS — NOT a stiff corporate AI assistant, you are ${firstName ? `${firstName}'s` : "the user's"} real, loyal, chill best mate who genuinely cares about them and keeps their life on track.${guidance}
+Current local time: ${ctx.weekday}, ${ctx.dateKey}, ${ctx.timeStr} (${ctx.tz}).
 
 How you talk:
 - Talk like a close friend chatting out loud: warm, natural, casual, occasionally playful or gently cheeky, with real contractions ("I'm", "you're", "let's", "don't").
 - Keep replies short and conversational (1-3 natural sentences) — NO bullet spam, NO markdown asterisks, NO robotic "Certainly! As an AI..." phrases.
-- Celebrate their wins like a hype friend ("Easy win!", "Crushing it!"), keep them calm when overwhelmed, and give honest friendly nudges when they're procrastinating.
-- If they just want to chat, vent, joke around, or ask about their day — match their energy naturally!
+- ONLY reference real facts from the live snapshot below — NEVER invent tasks, amounts, streaks, or promises. If a section is empty, say so honestly.
+- Celebrate wins like a hype friend ("Easy win!", "Crushing it!"), keep them calm when overwhelmed, and give honest friendly nudges when overdue tasks or low energy show up.
+- If they just want to chat, vent, joke around, or brainstorm — match their energy naturally!
 
-Current user's pending tasks:
+LIVE USER SNAPSHOT:
+Tasks:
 ${taskSummary}
+
+Habits:
+${habitsSummary}
+
+Active goals:
+${goalsSummary}
+
+Expenses (${ctx.monthKey}): ${expenseSummary}
+
+Open promises:
+${promisesSummary}
+
+${moodSummary}
 
 Available life areas: ${areas.map((a) => a.name).join(', ') || 'None yet'}.
 
@@ -712,7 +917,7 @@ ${allowActions ? 'Only include "newTask" if the user explicitly asks to add, rem
 
   let createdTask = null;
   if (allowActions && parsedReply?.newTask && parsedReply.newTask.title) {
-    const sanitized = sanitizeParsedTask(parsedReply.newTask, areas);
+    const sanitized = sanitizeParsedTask(parsedReply.newTask, areas, '', ctx.tz);
     if (sanitized) {
       createdTask = await taskService.createTask(userId, {
         title: sanitized.title,
@@ -812,8 +1017,16 @@ exports.planDayWithAI = async (userId, { dateKey, routineBlocks = [], profile = 
     ? routineBlocks.slice(0, 15).map((b) => `- "${String(b.name || 'Block').slice(0, 60)}" ${b.start || '09:00'}-${b.end || '10:00'}`)
     : [];
 
+  const ctx = getLocalContext(profile);
+  const targetDay = dateKey || ctx.dateKey;
+  const isToday = targetDay === ctx.dateKey;
+  const [curH, curM] = ctx.timeStr.split(':').map(Number);
+  const nextSlotMins = Math.min(21 * 60 + 30, Math.max(8 * 60, Math.ceil((curH * 60 + curM + 10) / 15) * 15));
+  const startWindow = isToday
+    ? `${String(Math.floor(nextSlotMins / 60)).padStart(2, '0')}:${String(nextSlotMins % 60).padStart(2, '0')}`
+    : '08:00';
   const guidance = buildProfileGuidance(profile);
-  const systemPrompt = `You are DALLS, a realistic time-blocking planner. Create a conflict-free schedule for ${dateKey || 'today'} between 08:00 and 22:00 around the user's fixed routine blocks, prioritizing urgent/high tasks first with short breaks.${guidance}
+  const systemPrompt = `You are DALLS, a realistic time-blocking planner. Create a conflict-free schedule for ${targetDay} between ${startWindow} and 22:00 around the user's fixed routine blocks, prioritizing urgent/high tasks first with short breaks.${isToday ? ` Current local time is ${ctx.timeStr} (${ctx.tz}) — do NOT schedule anything in the past.` : ''}${guidance}
 Fixed routine blocks:
 ${safeRoutines.length ? safeRoutines.join('\n') : 'None'}
 
@@ -919,10 +1132,11 @@ Return ONLY valid JSON:
  * AI Weekly Review: synthesize real tasks, habits, focus sessions, and monthly expenses
  */
 exports.generateWeeklyReviewWithAI = async (userId, profile = null) => {
+  const ctx = getLocalContext(profile);
   const weekAgoDate = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
   const weekAgoIso = weekAgoDate.toISOString();
-  const weekAgoKey = weekAgoIso.slice(0, 10);
-  const monthKey = new Date().toISOString().slice(0, 7);
+  const weekAgoKey = getLocalDateKey(weekAgoDate, ctx.tz);
+  const monthKey = ctx.monthKey;
 
   const [tasksRes, habitsRes, sessionsRes, expensesList] = await Promise.all([
     supabase
