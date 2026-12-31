@@ -44,6 +44,7 @@ export async function startInAppVoiceRecording({
   silenceMs = 1300,
   maxMs = 12000,
   speechThreshold = 0.014,
+  minSpeechMs = 140,
 } = {}) {
   if (!canRecordInApp()) {
     onError?.('In-app recorder unavailable');
@@ -184,7 +185,7 @@ export async function startInAppVoiceRecording({
 
         if (rms >= speechThreshold) {
           speechMs += dt;
-          if (speechMs >= 140) hadSpeech = true;
+          if (speechMs >= minSpeechMs) hadSpeech = true;
           silenceStart = null;
         } else if (hadSpeech) {
           if (silenceStart === null) silenceStart = now;
@@ -256,19 +257,38 @@ export async function speakJarvisReply(text, { language = 'en-IN', enabled = tru
 
   // 1) Native Android TextToSpeech (instant, guaranteed loud on Android!)
   if (typeof window !== 'undefined' && window.DallsTTS && typeof window.DallsTTS.speak === 'function') {
-    const spokenId = window.DallsTTS.speak(clean.slice(0, 600), language || 'en-IN');
+    const spokenId = window.DallsTTS.speak(clean.slice(0, 1200), language || 'en-IN');
     if (spokenId) {
       await new Promise((resolve) => {
-        const timeout = setTimeout(cleanup, Math.min(20000, Math.max(4000, clean.length * 95)));
-        const onDone = (e) => {
-          if (!e?.detail?.id || e.detail.id === spokenId) cleanup();
-        };
-        const cleanup = () => {
-          clearTimeout(timeout);
+        let settled = false;
+        let safetyTimer = null;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          if (safetyTimer) clearTimeout(safetyTimer);
+          window.removeEventListener('dalls:tts-start', onStart);
           window.removeEventListener('dalls:tts-done', onDone);
           resolve();
         };
+        const armTimer = (ms) => {
+          if (safetyTimer) clearTimeout(safetyTimer);
+          safetyTimer = setTimeout(finish, ms);
+        };
+        const onStart = (e) => {
+          if (!e?.detail?.id || e.detail.id === spokenId) {
+            // Once audio actually starts playing, allow plenty of time for long replies (up to 60s)
+            armTimer(Math.min(60000, Math.max(8000, clean.length * 140)));
+          }
+        };
+        const onDone = (e) => {
+          if (!e?.detail?.id || e.detail.id === spokenId) {
+            finish();
+          }
+        };
+        window.addEventListener('dalls:tts-start', onStart);
         window.addEventListener('dalls:tts-done', onDone);
+        // Allow up to 12s for online neural voices to connect & start buffering before timing out
+        armTimer(Math.min(60000, Math.max(12000, clean.length * 140)));
       });
       return;
     }
