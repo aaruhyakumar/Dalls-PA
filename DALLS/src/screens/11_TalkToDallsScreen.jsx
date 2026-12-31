@@ -130,10 +130,11 @@ export default function TalkToDallsScreen() {
   }, [isAuthenticated, activeChatSessionId, showToast]);
 
   const quickChips = [
+    "What's my schedule today?",
+    'How much did I spend?',
+    'Check my habits',
+    'Any open promises?',
     'What should I do next?',
-    'Help me prioritize today',
-    'Replan my schedule',
-    'Break down my top task',
   ];
 
   const handleNewChat = () => {
@@ -453,7 +454,7 @@ export default function TalkToDallsScreen() {
                       : 'bg-white border-[#E3DAC4] text-[#14130F]'
                   }`}
                 >
-                  {msg.text}
+                  {String(msg.text || '').replace(/\*\*/g, '').replace(/^#+\s*/gm, '')}
                 </div>
                 <VoiceButton text={msg.text} onError={(msgErr) => showToast(msgErr)} />
               </div>
