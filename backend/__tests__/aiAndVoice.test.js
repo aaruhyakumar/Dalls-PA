@@ -10,10 +10,18 @@ jest.mock('../src/services/supabaseClient', () => ({
 }));
 jest.mock('../src/services/taskService');
 jest.mock('../src/services/areaService');
+jest.mock('../src/services/habitsService');
+jest.mock('../src/services/goalsService');
+jest.mock('../src/services/workspaceService');
+jest.mock('../src/services/expenseService');
 
 const supabase = require('../src/services/supabaseClient');
 const taskService = require('../src/services/taskService');
 const areaService = require('../src/services/areaService');
+const habitsService = require('../src/services/habitsService');
+const goalsService = require('../src/services/goalsService');
+const workspaceService = require('../src/services/workspaceService');
+const expenseService = require('../src/services/expenseService');
 
 describe('AI Service, Controller & Voice Service', () => {
   const originalFetch = global.fetch;
@@ -85,6 +93,11 @@ describe('AI Service, Controller & Voice Service', () => {
       });
       areaService.listAreas.mockResolvedValue([{ id: 'a1', name: 'Personal' }]);
       taskService.createTask.mockResolvedValue({ id: 't-new', title: 'Pay rent' });
+      habitsService.listHabits.mockResolvedValue([{ name: 'Hydrate', streakCurrent: 5, streakBest: 9 }]);
+      goalsService.listGoals.mockResolvedValue([{ title: 'Ship app', progressCurrent: 4, progressTarget: 5 }]);
+      expenseService.listExpenses.mockResolvedValue([{ title: 'Coffee', amount: 120, category: 'food' }]);
+      workspaceService.listIdeas.mockResolvedValue([{ title: 'Call Rahul', status: 'promised' }]);
+      workspaceService.listDailyLogs.mockResolvedValue([{ date: '2026-12-31', mood: 'good', energy: 4 }]);
 
       const historyChain = {
         select: jest.fn().mockReturnThis(),
