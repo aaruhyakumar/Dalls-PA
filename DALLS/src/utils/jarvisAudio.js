@@ -356,17 +356,67 @@ export async function speakJarvisReply(text, { language = 'en-IN', enabled = tru
 }
 
 /**
- * Checks for "Hey Dalls" / "Dalls" wake phrase and strips it cleanly.
- * Returns { matched, command }.
+ * Filters out common Whisper silence/noise hallucinations so DALLS never replies
+ * randomly to fans, TV hiss, or trailing silence.
+ */
+export function isWhisperHallucination(rawText) {
+  const clean = String(rawText || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[.!?,;:"'()[\]{}]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean || clean.length < 3) return true;
+  if (/^(uh+|um+|hm+|hmm+|mm+|ah+|oh+|eh+|shh+|music|applause|laughter|silence|blank audio)$/.test(clean)) {
+    return true;
+  }
+  const exactNoise = new Set([
+    'thank you',
+    'thank you very much',
+    'thank you so much',
+    'thanks',
+    'thanks for watching',
+    'thank you for watching',
+    'please subscribe',
+    'subscribe',
+    'like and subscribe',
+    'see you next time',
+    'see you soon',
+    'bye',
+    'bye bye',
+    'goodbye',
+    'you',
+    'okay',
+    'ok',
+    'so',
+    'the',
+    'and',
+    'subtitles by the amara org community',
+    'captions by',
+  ]);
+  if (exactNoise.has(clean)) return true;
+  if (/thank(s| you) for watching|subtitles by|amara\.org|please subscribe/.test(clean)) return true;
+  return false;
+}
+
+/**
+ * Strictly checks for "Hey Dalls" / "Dalls AI" / "Hey Jarvis" wake phrases.
+ * Requires either a wake prefix (hey/hi/ok/okay/yo/hello) OR the "AI" suffix,
+ * with strict word boundaries on both sides so words like "dollar", "dolphin",
+ * or random room chatter never trigger DALLS.
  */
 export function matchWakeWord(rawText) {
   const clean = String(rawText || '').trim();
-  // Match "Hey DALLS", "DALLS AI", "OK Dalls", "Jarvis", and common Whisper spellings
-  const re = /(?:^|\b)(?:hey|hi|ok|okay|yo|hello|a)?[\s,.:!?-]*(?:dalls|dolls|dals|darls|dallas|doll|dol|dols|dhals|dhal|dials|jarvis)(?:[\s,.:!?-]+ai\b)?[\s,.:!?-]*/i;
+  if (!clean || isWhisperHallucination(clean)) return { matched: false, command: '' };
+  const nameGroup = '(?:dalls|daals|dolls|dals|darls|dallas|dhals|dhal|dols)';
+  const re = new RegExp(
+    `(?:^|\\b)(?:(?:hey|hi|ok|okay|yo|hello)[\\s,.:!?-]+(?:${nameGroup}|jarvis)(?:[\\s,.:!?-]+ai)?|${nameGroup}[\\s,.:!?-]+ai)(?:\\b|$)[\\s,.:!?-]*`,
+    'i'
+  );
   const m = clean.match(re);
   if (!m) return { matched: false, command: '' };
   const after = clean.slice(m.index + m[0].length).trim();
-  return { matched: true, command: after };
+  return { matched: true, command: isWhisperHallucination(after) ? '' : after };
 }
 
 const WAKE_ENABLED_KEY = 'dalls_wake_word_enabled_v1';
