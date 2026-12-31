@@ -7,6 +7,7 @@ import {
   speakJarvisReply,
   stopJarvisSpeech,
   matchWakeWord,
+  isWhisperHallucination,
   isWakeWordEnabled,
   setWakeWordEnabled,
 } from '../utils/jarvisAudio';
@@ -75,6 +76,8 @@ export default function GlobalJarvisWake() {
   const retryTimerRef = useRef(null);
   const modeRef = useRef('standby'); // 'standby' | 'command'
   const greetingIdxRef = useRef(0);
+  const lastSpokenRef = useRef('');
+  const lastSpokeAtRef = useRef(0);
 
   const shouldRun = Boolean(
     isAuthenticated &&
@@ -128,6 +131,19 @@ export default function GlobalJarvisWake() {
       }, delayMs);
     };
 
+    const speakSafe = async (text) => {
+      lastSpokenRef.current = String(text || '').toLowerCase();
+      await speakJarvisReply(text, { language: ttsLang, enabled: true });
+      lastSpokeAtRef.current = Date.now();
+    };
+
+    const isLikelyEcho = (heard) => {
+      if (!lastSpokenRef.current || Date.now() - lastSpokeAtRef.current > 6000) return false;
+      const h = String(heard || '').toLowerCase().replace(/[^a-z0-9\s]/g, '').trim();
+      const s = lastSpokenRef.current.replace(/[^a-z0-9\s]/g, '').trim();
+      return h.length >= 6 && s.includes(h);
+    };
+
     const runCommandAndSpeak = async (cmdText) => {
       setStage('working');
       setCaption(`“${cmdText}”`);
@@ -139,7 +155,7 @@ export default function GlobalJarvisWake() {
         if (res?.createdTask || res?.updatedTask) {
           refreshData?.().catch?.(() => {});
         }
-        await speakJarvisReply(reply, { language: ttsLang, enabled: true });
+        await speakSafe(reply);
 
         if (res?.intent === 'start_focus') {
           const mins = Number(res.action?.minutes || res.parsed?.minutes || 25);
@@ -182,18 +198,18 @@ export default function GlobalJarvisWake() {
         }
         setStage('speaking');
         setCaption(fallbackReply);
-        await speakJarvisReply(fallbackReply, { language: ttsLang, enabled: true });
+        await speakSafe(fallbackReply);
       }
       modeRef.current = 'standby';
       setCaption('');
-      scheduleNext(650);
+      scheduleNext(1400);
     };
 
     const listenCycle = async () => {
       if (!activeRef.current || document.visibilityState !== 'visible') return;
       // Never open the microphone while Android TTS is still talking (prevents cutting off audio!)
       if (typeof window !== 'undefined' && window.DallsTTS?.isSpeaking?.()) {
-        scheduleNext(350);
+        scheduleNext(450);
         return;
       }
       const isCmd = modeRef.current === 'command';
@@ -201,9 +217,9 @@ export default function GlobalJarvisWake() {
 
       const session = await startInAppVoiceRecording({
         silenceMs: isCmd ? 1500 : 1250,
-        maxMs: isCmd ? 15000 : 7500,
-        speechThreshold: isCmd ? 0.015 : 0.024,
-        minSpeechMs: isCmd ? 150 : 240,
+        maxMs: isCmd ? 15000 : 7000,
+        speechThreshold: isCmd ? 0.018 : 0.030,
+        minSpeechMs: isCmd ? 180 : 280,
         onLevel: (lvl) => setLevel(lvl),
         onError: () => {
           recorderRef.current = null;
@@ -222,7 +238,7 @@ export default function GlobalJarvisWake() {
               modeRef.current = 'standby';
               setCaption('');
             }
-            scheduleNext(isCmd ? 250 : 700);
+            scheduleNext(isCmd ? 300 : 800);
             return;
           }
 
@@ -230,28 +246,37 @@ export default function GlobalJarvisWake() {
             const tr = await aiApi.transcribe(base64, mimeType, whisperLang);
             if (!activeRef.current) return;
             const spoken = String(tr?.text || '').trim();
-            if (!spoken) {
+            if (!spoken || isWhisperHallucination(spoken) || isLikelyEcho(spoken)) {
               if (isCmd) {
                 modeRef.current = 'standby';
                 setCaption('');
               }
-              scheduleNext(isCmd ? 250 : 700);
+              scheduleNext(isCmd ? 300 : 800);
               return;
             }
 
             if (isCmd) {
+              // Ignore stray 1-word noise in command mode unless it's a clear nav/control keyword
+              const words = spoken.split(/\s+/).filter(Boolean);
+              const singleOk = /^(stop|cancel|expenses|tasks|habits|goals|settings|today|plan|focus|help|schedule)$/i.test(spoken.replace(/[.!?]+$/, ''));
+              if (words.length < 2 && !singleOk) {
+                modeRef.current = 'standby';
+                setCaption('');
+                scheduleNext(800);
+                return;
+              }
               await runCommandAndSpeak(spoken);
               return;
             }
 
             const wake = matchWakeWord(spoken);
             if (!wake.matched) {
-              scheduleNext(700);
+              scheduleNext(800);
               return;
             }
 
             // Triggered by "Hey DALLS" or "DALLS AI"!
-            if (wake.command && wake.command.length >= 3) {
+            if (wake.command && wake.command.length >= 4 && !isWhisperHallucination(wake.command)) {
               // One-breath command: "Hey Dalls, add gym at 6 PM"
               await runCommandAndSpeak(wake.command);
             } else {
@@ -261,10 +286,10 @@ export default function GlobalJarvisWake() {
               greetingIdxRef.current += 1;
               setStage('greeting');
               setCaption(greeting);
-              await speakJarvisReply(greeting, { language: ttsLang, enabled: true });
+              await speakSafe(greeting);
               if (!activeRef.current) return;
               modeRef.current = 'command';
-              scheduleNext(150);
+              scheduleNext(600);
             }
           } catch {
             scheduleNext(1800);
