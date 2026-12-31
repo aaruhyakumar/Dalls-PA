@@ -12,6 +12,7 @@ import GlobalMenuSheet from './components/GlobalMenuSheet';
 import GlobalSearchModal from './components/GlobalSearchModal';
 import VoiceCaptureModal from './components/VoiceCaptureModal';
 import AppLockGate from './components/AppLockGate';
+import GlobalJarvisWake from './components/GlobalJarvisWake';
 
 import { SCREEN_MAP, TodayDashboardScreen, LogInScreen } from './screens';
 
@@ -215,6 +216,7 @@ export default function App() {
       <GlobalMenuSheet />
       <GlobalSearchModal />
       <VoiceCaptureModal />
+      <GlobalJarvisWake />
     </div>
     </AppLockGate>
     </MotionConfig>
