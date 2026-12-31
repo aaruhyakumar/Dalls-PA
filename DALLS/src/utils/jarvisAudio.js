@@ -250,13 +250,20 @@ const cleanTextForSpeech = (text) =>
     .replace(/\s+/g, ' ')
     .trim();
 
-export async function speakJarvisReply(text, { language = 'en-IN', enabled = true } = {}) {
+export async function speakJarvisReply(text, { language = 'en-IN', enabled = true, rate = 0.98 } = {}) {
   const clean = cleanTextForSpeech(text);
   if (!enabled || !clean) return;
   stopJarvisSpeech();
 
   // 1) Native Android TextToSpeech (instant, guaranteed loud on Android!)
   if (typeof window !== 'undefined' && window.DallsTTS && typeof window.DallsTTS.speak === 'function') {
+    if (typeof window.DallsTTS.setSpeechRate === 'function' && Number.isFinite(Number(rate))) {
+      try {
+        window.DallsTTS.setSpeechRate(Number(rate));
+      } catch {
+        // ignore
+      }
+    }
     const spokenId = window.DallsTTS.speak(clean.slice(0, 1200), language || 'en-IN');
     if (spokenId) {
       await new Promise((resolve) => {
@@ -300,7 +307,7 @@ export async function speakJarvisReply(text, { language = 'en-IN', enabled = tru
       try {
         const utter = new SpeechSynthesisUtterance(clean);
         utter.lang = language || 'en-IN';
-        utter.rate = 1.05;
+        utter.rate = Number.isFinite(Number(rate)) ? Number(rate) : 1.0;
         utter.onend = () => resolve();
         utter.onerror = () => resolve();
         window.speechSynthesis.speak(utter);
