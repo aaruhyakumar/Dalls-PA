@@ -34,9 +34,11 @@ export default function TalkToDallsScreen() {
   const [wakeWordOnly, setWakeWordOnly] = useState(false);
   const [jarvisPhase, setJarvisPhase] = useState('idle'); // idle | listening | transcribing | thinking | speaking
   const [jarvisLevel, setJarvisLevel] = useState(0);
+  const [lastHeard, setLastHeard] = useState('');
   const jarvisActiveRef = useRef(false);
   const wakeWordOnlyRef = useRef(false);
   const jarvisRecRef = useRef(null);
+  const handleSendRef = useRef(null);
   const messagesEndRef = useRef(null);
   const scrollTimerRef = useRef(null);
   const skipNextHistoryFetchRef = useRef(false);
@@ -203,6 +205,7 @@ export default function TalkToDallsScreen() {
       setSending(false);
     }
   };
+  handleSendRef.current = handleSend;
 
   const runJarvisTurn = async () => {
     if (!jarvisActiveRef.current) return;
@@ -210,8 +213,8 @@ export default function TalkToDallsScreen() {
     setJarvisLevel(0);
 
     const session = await startInAppVoiceRecording({
-      silenceMs: 1400,
-      maxMs: 14000,
+      silenceMs: 1300,
+      maxMs: 12000,
       onLevel: (lvl) => setJarvisLevel(lvl),
       onError: (msg) => {
         showToast(msg);
@@ -222,7 +225,7 @@ export default function TalkToDallsScreen() {
         setJarvisLevel(0);
         if (!jarvisActiveRef.current) return;
         if (!base64 || !hadSpeech) {
-          setTimeout(() => runJarvisTurn(), 350);
+          setTimeout(() => runJarvisTurn(), 300);
           return;
         }
         setJarvisPhase('transcribing');
@@ -235,6 +238,7 @@ export default function TalkToDallsScreen() {
             setTimeout(() => runJarvisTurn(), 300);
             return;
           }
+          setLastHeard(rawText);
           let command = rawText;
           if (wakeWordOnlyRef.current) {
             const wake = matchWakeWord(rawText);
@@ -245,7 +249,7 @@ export default function TalkToDallsScreen() {
             command = wake.command || 'What is on my plate today?';
           }
           setJarvisPhase('thinking');
-          const reply = await handleSend(command);
+          const reply = await handleSendRef.current?.(command);
           if (!jarvisActiveRef.current) return;
           if (reply) {
             setJarvisPhase('speaking');
@@ -270,11 +274,7 @@ export default function TalkToDallsScreen() {
     }
   };
 
-  const toggleJarvisMode = () => {
-    if (jarvisActive) {
-      stopJarvisLoop();
-      return;
-    }
+  const startJarvisLoop = (useWakeWord) => {
     if (!isAuthenticated) {
       showToast('Log in to use Jarvis Mode');
       navigate('login');
@@ -285,9 +285,30 @@ export default function TalkToDallsScreen() {
       openVoiceCapture();
       return;
     }
+    wakeWordOnlyRef.current = useWakeWord;
+    setWakeWordOnly(useWakeWord);
+    setLastHeard('');
     jarvisActiveRef.current = true;
     setJarvisActive(true);
     runJarvisTurn();
+  };
+
+  const toggleJarvisMode = () => {
+    if (jarvisActive) {
+      stopJarvisLoop();
+      return;
+    }
+    startJarvisLoop(wakeWordOnlyRef.current);
+  };
+
+  const handleToggleWakeWord = () => {
+    const next = !wakeWordOnlyRef.current;
+    wakeWordOnlyRef.current = next;
+    setWakeWordOnly(next);
+    // Single-tap UX: if user taps "Hey Dalls" while idle, immediately start listening for it!
+    if (next && !jarvisActiveRef.current) {
+      startJarvisLoop(true);
+    }
   };
 
   return (
@@ -489,7 +510,7 @@ export default function TalkToDallsScreen() {
           )}
           <button
             type="button"
-            onClick={() => setWakeWordOnly((v) => !v)}
+            onClick={handleToggleWakeWord}
             className={`min-h-[34px] px-2.5 rounded-full text-[11px] font-bold border shrink-0 ${
               wakeWordOnly
                 ? jarvisActive ? 'bg-[#FFD34D] border-[#FFD34D] text-[#14130F]' : 'bg-[#5B45E8] border-[#5B45E8] text-white'
@@ -499,6 +520,11 @@ export default function TalkToDallsScreen() {
             Hey Dalls
           </button>
         </div>
+        {jarvisActive && lastHeard && (
+          <p className={`text-[11px] px-2 -mt-1 truncate ${isDark ? 'text-[#A29E93]' : 'text-[#5E5A52]'}`}>
+            Heard: “{lastHeard}”
+          </p>
+        )}
 
         <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
           {quickChips.map((chip) => (
