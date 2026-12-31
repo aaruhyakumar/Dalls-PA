@@ -4,6 +4,7 @@ import { clearDallsStorage, loadStored, saveStored } from '../utils/storage';
 import { requestLocalNotificationPermission, syncTaskReminders, sendTestLocalNotification, getNotificationPrefs, saveNotificationPrefs } from '../utils/notifications';
 import { isHapticsEnabled, setHapticsEnabled } from '../utils/haptics';
 import { isAppLockEnabled, setAppLockPin, clearAppLockPin } from '../utils/appLock';
+import { isWakeWordEnabled, setWakeWordEnabled } from '../utils/jarvisAudio';
 import { decisionsApi, ideasApi, dailyLogsApi, expensesApi } from '../services/api';
 
 export default function SettingsScreen() {
@@ -44,6 +45,7 @@ export default function SettingsScreen() {
   const [notificationsEnabled, setNotificationsEnabled] = useState(() => Boolean(profile?.notificationEnabled));
   const [notifPrefs, setNotifPrefs] = useState(() => getNotificationPrefs());
   const [hapticsOn, setHapticsOn] = useState(() => isHapticsEnabled());
+  const [wakeWordOn, setWakeWordOn] = useState(() => isWakeWordEnabled());
   const [pinEnabled, setPinEnabled] = useState(() => isAppLockEnabled());
   const [pinDraft, setPinDraft] = useState('');
   const [showPinSetup, setShowPinSetup] = useState(false);
@@ -234,6 +236,13 @@ export default function SettingsScreen() {
     setPinDraft('');
     setShowPinSetup(false);
     showToast('PIN lock removed');
+  };
+
+  const handleToggleWakeWord = () => {
+    const next = !wakeWordOn;
+    setWakeWordEnabled(next);
+    setWakeWordOn(next);
+    showToast(next ? '“Hey DALLS” wake word ON' : '“Hey DALLS” wake word paused');
   };
 
   const handleToggleHaptics = () => {
@@ -717,6 +726,34 @@ export default function SettingsScreen() {
                   </button>
                 ))}
               </div>
+            </div>
+            <div className="flex items-center justify-between pt-1">
+              <div className="flex flex-col">
+                <span className="font-headline font-bold text-sm">“Hey DALLS” Wake Word</span>
+                <span className={`text-xs ${isDark ? 'text-[#C8C3B8]' : 'text-[#5E5A52]'}`}>
+                  Listen while the app is open
+                </span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={wakeWordOn}
+                aria-label="Enable Hey DALLS wake word"
+                onClick={handleToggleWakeWord}
+                className="min-h-[44px] px-1 flex items-center"
+              >
+                <span
+                  className={`w-12 h-7 rounded-full p-1 transition-colors flex items-center ${
+                    wakeWordOn ? 'bg-[#B9E6B8]' : isDark ? 'bg-[#2A2926]' : 'bg-gray-300'
+                  }`}
+                >
+                  <span
+                    className={`w-5 h-5 rounded-full bg-[#14130F] transition-transform ${
+                      wakeWordOn ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </span>
+              </button>
             </div>
             <div className="flex items-center justify-between pt-1">
               <span className="font-headline font-bold text-sm">Haptic Feedback</span>
