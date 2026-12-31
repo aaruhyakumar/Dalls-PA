@@ -56,16 +56,23 @@ public class MainActivity extends BridgeActivity implements TextToSpeech.OnInitL
         );
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
             @Override
-            public void onStart(String utteranceId) {}
+            public void onStart(String utteranceId) {
+                emitTtsEvent("dalls:tts-start", utteranceId, false);
+            }
 
             @Override
             public void onDone(String utteranceId) {
-                emitTtsDone(utteranceId);
+                emitTtsEvent("dalls:tts-done", utteranceId, false);
             }
 
             @Override
             public void onError(String utteranceId) {
-                emitTtsDone(utteranceId);
+                emitTtsEvent("dalls:tts-done", utteranceId, true);
+            }
+
+            @Override
+            public void onStop(String utteranceId, boolean interrupted) {
+                emitTtsEvent("dalls:tts-done", utteranceId, interrupted);
             }
         });
     }
@@ -136,14 +143,14 @@ public class MainActivity extends BridgeActivity implements TextToSpeech.OnInitL
         }
     }
 
-    private void emitTtsDone(String utteranceId) {
+    private void emitTtsEvent(String eventName, String utteranceId, boolean isError) {
         if (getBridge() == null) return;
         WebView webView = getBridge().getWebView();
         if (webView == null) return;
         String quoted = JSONObject.quote(utteranceId == null ? "" : utteranceId);
         webView.post(() ->
             webView.evaluateJavascript(
-                "window.dispatchEvent(new CustomEvent('dalls:tts-done', { detail: { id: " + quoted + " } }));",
+                "window.dispatchEvent(new CustomEvent('" + eventName + "', { detail: { id: " + quoted + ", error: " + isError + " } }));",
                 null
             )
         );
@@ -160,6 +167,11 @@ public class MainActivity extends BridgeActivity implements TextToSpeech.OnInitL
         @JavascriptInterface
         public boolean isReady() {
             return ttsReady && tts != null;
+        }
+
+        @JavascriptInterface
+        public boolean isSpeaking() {
+            return tts != null && ttsReady && tts.isSpeaking();
         }
 
         @JavascriptInterface
@@ -185,7 +197,7 @@ public class MainActivity extends BridgeActivity implements TextToSpeech.OnInitL
                     applyLocaleWithBestVoice(loc);
                     tts.speak(text.trim(), TextToSpeech.QUEUE_FLUSH, null, utteranceId);
                 } catch (Exception ex) {
-                    emitTtsDone(utteranceId);
+                    emitTtsEvent("dalls:tts-done", utteranceId, true);
                 }
             });
             return utteranceId;
