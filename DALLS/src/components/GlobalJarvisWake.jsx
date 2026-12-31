@@ -11,29 +11,54 @@ import {
   setWakeWordEnabled,
 } from '../utils/jarvisAudio';
 
-const WAKE_GREETINGS = [
-  "Yes, I'm here! What should I do?",
-  "Hey! I'm listening — tell me what you need.",
-  'Ready when you are. How can I help?',
-];
+const buildGreetings = (firstName) => {
+  const hr = new Date().getHours();
+  const who = firstName ? ` ${firstName}` : '';
+  if (hr >= 22 || hr < 5) {
+    return [
+      `Still up${who}? What's on your mind?`,
+      `Yo${who}, late night grind? Hit me.`,
+      `Right here${who} — tell me what you need.`,
+    ];
+  }
+  if (hr < 12) {
+    return [
+      `Morning${who}! What's the plan today?`,
+      `Yo${who}! Ready to crush it — shoot.`,
+      `Hey${who}, what's first on our list?`,
+    ];
+  }
+  return [
+    `Yo${who}! What's up?`,
+    `Yeah${who}, I'm here — hit me.`,
+    `Hey${who}, what's the move?`,
+    `Right here, mate — what do you need?`,
+  ];
+};
 
 /**
  * Global in-app "Hey DALLS" / "DALLS AI" wake-word listener.
  * Runs quietly while DALLS is open in the foreground (on any screen),
  * pauses automatically when backgrounded or when VoiceCaptureModal is open,
- * greets you aloud when triggered, then listens and executes your command.
+ * greets you aloud like a real mate when triggered, then listens and executes your command.
  */
 export default function GlobalJarvisWake() {
   const {
     isAuthenticated,
     isVoiceModalOpen,
     currentView,
+    user,
     profile,
     navigate,
     refreshData,
     startFocusSession,
     showToast,
   } = useApp() || {};
+  const firstName = user?.fullName ? String(user.fullName).trim().split(/\s+/)[0] : '';
+  const firstNameRef = useRef(firstName);
+  useEffect(() => {
+    firstNameRef.current = firstName;
+  }, [firstName]);
 
   const [enabled, setEnabled] = useState(() => isWakeWordEnabled());
   const [stage, setStage] = useState('idle'); // idle | standby | greeting | command | working | speaking
@@ -192,8 +217,9 @@ export default function GlobalJarvisWake() {
               // One-breath command: "Hey Dalls, add gym at 6 PM"
               await runCommandAndSpeak(wake.command);
             } else {
-              // Greet aloud and listen for their follow-up command!
-              const greeting = WAKE_GREETINGS[greetingIdxRef.current % WAKE_GREETINGS.length];
+              // Greet aloud like a real mate and listen for their follow-up command!
+              const greetings = buildGreetings(firstNameRef.current);
+              const greeting = greetings[greetingIdxRef.current % greetings.length];
               greetingIdxRef.current += 1;
               setStage('greeting');
               setCaption(greeting);
