@@ -180,6 +180,16 @@ public class MainActivity extends BridgeActivity implements TextToSpeech.OnInitL
         }
 
         @JavascriptInterface
+        public void setSpeechRate(float rate) {
+            runOnUiThread(() -> {
+                if (tts != null) {
+                    float clamped = Math.max(0.6f, Math.min(1.8f, rate));
+                    tts.setSpeechRate(clamped);
+                }
+            });
+        }
+
+        @JavascriptInterface
         public String speak(String text, String langTag) {
             if (tts == null || !ttsReady || text == null || text.trim().isEmpty()) {
                 return "";
