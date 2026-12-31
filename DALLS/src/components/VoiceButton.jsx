@@ -4,17 +4,22 @@ import { speakJarvisReply, stopJarvisSpeech } from '../utils/jarvisAudio';
 export const VoiceButton = ({ text, language = 'en-IN', disabled = false, onPlay, onError }) => {
   const [isPlaying, setIsPlaying] = useState(false);
   const mountedRef = useRef(true);
+  const startedHereRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      stopJarvisSpeech();
+      if (startedHereRef.current) {
+        startedHereRef.current = false;
+        stopJarvisSpeech();
+      }
     };
   }, []);
 
   const handleToggleVoice = async () => {
     if (isPlaying) {
+      startedHereRef.current = false;
       stopJarvisSpeech();
       setIsPlaying(false);
       return;
@@ -25,6 +30,7 @@ export const VoiceButton = ({ text, language = 'en-IN', disabled = false, onPlay
       return;
     }
 
+    startedHereRef.current = true;
     setIsPlaying(true);
     onPlay?.();
     try {
@@ -32,6 +38,7 @@ export const VoiceButton = ({ text, language = 'en-IN', disabled = false, onPlay
     } catch (error) {
       onError?.(error?.message || 'Voice playback failed');
     } finally {
+      startedHereRef.current = false;
       if (mountedRef.current) setIsPlaying(false);
     }
   };
