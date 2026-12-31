@@ -242,8 +242,15 @@ export function stopJarvisSpeech() {
  *   2) Browser SpeechSynthesis (desktop web).
  *   3) Backend Gnani TTS fallback (if ever configured with a reachable endpoint).
  */
+const cleanTextForSpeech = (text) =>
+  String(text || '')
+    .replace(/[*_`#>~]+/g, '')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+
 export async function speakJarvisReply(text, { language = 'en-IN', enabled = true } = {}) {
-  const clean = String(text || '').trim();
+  const clean = cleanTextForSpeech(text);
   if (!enabled || !clean) return;
   stopJarvisSpeech();
 
