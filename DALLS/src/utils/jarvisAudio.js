@@ -1,0 +1,309 @@
+import { API_BASE_URL, getToken } from '../services/api';
+
+const pickMimeType = () => {
+  if (typeof MediaRecorder === 'undefined') return '';
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/ogg;codecs=opus',
+    'audio/mp4',
+  ];
+  for (const t of candidates) {
+    if (typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(t)) {
+      return t;
+    }
+  }
+  return '';
+};
+
+const blobToBase64 = (blob) =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = String(reader.result || '');
+      const commaIdx = result.indexOf(',');
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('Could not read audio recording'));
+    reader.readAsDataURL(blob);
+  });
+
+export const canRecordInApp = () =>
+  typeof navigator !== 'undefined' &&
+  Boolean(navigator.mediaDevices?.getUserMedia) &&
+  typeof MediaRecorder !== 'undefined';
+
+/**
+ * Records an in-app voice clip with real-time RMS audio levels for waveform UI
+ * and automatic silence stop (VAD). Zero system popups.
+ */
+export async function startInAppVoiceRecording({
+  onLevel,
+  onComplete,
+  onError,
+  silenceMs = 1400,
+  maxMs = 15000,
+  speechThreshold = 0.028,
+} = {}) {
+  if (!canRecordInApp()) {
+    onError?.('In-app recorder unavailable');
+    return null;
+  }
+
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    });
+  } catch (err) {
+    onError?.(err?.name === 'NotAllowedError'
+      ? 'Microphone permission denied. Allow mic in Android Settings.'
+      : 'Could not open microphone.');
+    return null;
+  }
+
+  const mimeType = pickMimeType();
+  let recorder;
+  try {
+    recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+  } catch {
+    stream.getTracks().forEach((t) => t.stop());
+    onError?.('Audio recorder could not initialize.');
+    return null;
+  }
+
+  const chunks = [];
+  let finished = false;
+  let cancelled = false;
+  let rafId = null;
+  let maxTimer = null;
+  let audioCtx = null;
+  let hadSpeech = false;
+  let speechMs = 0;
+  let silenceStart = null;
+  let lastFrame = performance.now();
+  const startedAt = Date.now();
+
+  const cleanupStreams = () => {
+    if (rafId) cancelAnimationFrame(rafId);
+    if (maxTimer) clearTimeout(maxTimer);
+    rafId = null;
+    maxTimer = null;
+    if (audioCtx) {
+      audioCtx.close().catch(() => {});
+      audioCtx = null;
+    }
+    stream.getTracks().forEach((t) => t.stop());
+  };
+
+  const stop = () => {
+    if (finished) return;
+    if (recorder.state !== 'inactive') {
+      try {
+        recorder.stop();
+      } catch {
+        cleanupStreams();
+      }
+    }
+  };
+
+  const cancel = () => {
+    cancelled = true;
+    finished = true;
+    if (recorder.state !== 'inactive') {
+      try {
+        recorder.stop();
+      } catch {
+        // ignore
+      }
+    }
+    cleanupStreams();
+  };
+
+  recorder.ondataavailable = (ev) => {
+    if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+  };
+
+  recorder.onstop = async () => {
+    cleanupStreams();
+    if (cancelled || finished) return;
+    finished = true;
+    const durationMs = Date.now() - startedAt;
+    const finalMime = recorder.mimeType || mimeType || 'audio/webm';
+    const blob = new Blob(chunks, { type: finalMime });
+    if (blob.size < 300) {
+      onComplete?.({ base64: '', mimeType: finalMime, durationMs, hadSpeech: false });
+      return;
+    }
+    try {
+      const base64 = await blobToBase64(blob);
+      onComplete?.({ base64, mimeType: finalMime, durationMs, hadSpeech });
+    } catch (err) {
+      onError?.(err.message || 'Could not process audio clip');
+    }
+  };
+
+  recorder.onerror = () => {
+    cleanupStreams();
+    if (!cancelled && !finished) {
+      finished = true;
+      onError?.('Recording error occurred.');
+    }
+  };
+
+  // Real-time audio analyser for live waveform bars + silence auto-stop
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (AudioCtx) {
+      audioCtx = new AudioCtx();
+      const source = audioCtx.createMediaStreamSource(stream);
+      const analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 512;
+      source.connect(analyser);
+      const data = new Uint8Array(analyser.fftSize);
+
+      const tick = () => {
+        if (finished || cancelled) return;
+        const now = performance.now();
+        const dt = now - lastFrame;
+        lastFrame = now;
+
+        analyser.getByteTimeDomainData(data);
+        let sumSq = 0;
+        for (let i = 0; i < data.length; i += 1) {
+          const v = (data[i] - 128) / 128;
+          sumSq += v * v;
+        }
+        const rms = Math.sqrt(sumSq / data.length);
+        const normalized = Math.min(1, rms * 6.5);
+        onLevel?.(normalized);
+
+        if (rms >= speechThreshold) {
+          speechMs += dt;
+          if (speechMs >= 140) hadSpeech = true;
+          silenceStart = null;
+        } else if (hadSpeech) {
+          if (silenceStart === null) silenceStart = now;
+          else if (now - silenceStart >= silenceMs) {
+            stop();
+            return;
+          }
+        }
+        rafId = requestAnimationFrame(tick);
+      };
+      rafId = requestAnimationFrame(tick);
+    }
+  } catch {
+    // Still record fine even if AudioContext analyser isn't available
+  }
+
+  maxTimer = setTimeout(stop, maxMs);
+  recorder.start(120);
+
+  return { stop, cancel };
+}
+
+let activeAudioEl = null;
+
+export function stopJarvisSpeech() {
+  if (activeAudioEl) {
+    try {
+      activeAudioEl.pause();
+      activeAudioEl = null;
+    } catch {
+      // ignore
+    }
+  }
+  if (typeof window !== 'undefined' && window.speechSynthesis) {
+    try {
+      window.speechSynthesis.cancel();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+/**
+ * Speaks Jarvis's reply via backend Gnani TTS first, falling back cleanly to
+ * browser/Android SpeechSynthesis if Gnani is unavailable.
+ */
+export async function speakJarvisReply(text, { language = 'en-IN', enabled = true } = {}) {
+  const clean = String(text || '').trim();
+  if (!enabled || !clean) return;
+  stopJarvisSpeech();
+
+  // 1) Try Gnani TTS from Render backend
+  const token = getToken();
+  if (token) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 9000);
+      const res = await fetch(`${API_BASE_URL}/ai/synthesize-voice`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          text: clean.slice(0, 600),
+          language: ['en-IN', 'en-US', 'hi-IN'].includes(language) ? language : 'en-IN',
+          gender: 'female',
+          speed: 1.05,
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+
+      if (res.ok) {
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        await new Promise((resolve) => {
+          const audio = new Audio(url);
+          activeAudioEl = audio;
+          const finish = () => {
+            if (activeAudioEl === audio) activeAudioEl = null;
+            URL.revokeObjectURL(url);
+            resolve();
+          };
+          audio.onended = finish;
+          audio.onerror = finish;
+          audio.play().catch(finish);
+        });
+        return;
+      }
+    } catch {
+      // fall through to browser speechSynthesis
+    }
+  }
+
+  // 2) Graceful fallback to built-in SpeechSynthesis
+  if (typeof window !== 'undefined' && window.speechSynthesis) {
+    await new Promise((resolve) => {
+      try {
+        const utter = new SpeechSynthesisUtterance(clean);
+        utter.lang = language || 'en-IN';
+        utter.rate = 1.05;
+        utter.onend = () => resolve();
+        utter.onerror = () => resolve();
+        window.speechSynthesis.speak(utter);
+      } catch {
+        resolve();
+      }
+    });
+  }
+}
+
+/**
+ * Checks for "Hey Dalls" / "Dalls" wake phrase and strips it cleanly.
+ * Returns { matched, command }.
+ */
+export function matchWakeWord(rawText) {
+  const clean = String(rawText || '').trim();
+  const re = /^(?:hey|hi|ok|okay|yo)?[\s,]*\b(?:dalls|dolls|dals|darls|jarvis)\b[\s,.:!?-]*/i;
+  if (!re.test(clean)) return { matched: false, command: '' };
+  return { matched: true, command: clean.replace(re, '').trim() };
+}
