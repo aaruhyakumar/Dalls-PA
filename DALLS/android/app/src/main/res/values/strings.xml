@@ -1,0 +1,14 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Dalls</string>
+    <string name="title_activity_main">Dalls</string>
+    <string name="package_name">com.dalls.app</string>
+    <string name="custom_url_scheme">com.dalls.app</string>
+    <string name="shortcut_voice_short">Voice</string>
+    <string name="shortcut_voice_long">Quick Voice Capture</string>
+    <string name="shortcut_expense_short">Expense</string>
+    <string name="shortcut_expense_long">Log Expense</string>
+    <string name="shortcut_focus_short">Focus</string>
+    <string name="shortcut_focus_long">Start 25m Focus</string>
+    <string name="widget_dalls_desc">Quick Voice, Expense, and Focus launcher for DALLS</string>
+</resources>
