@@ -226,6 +226,12 @@ export const aiApi = {
     request('/ai/chat', { method: 'POST', body: JSON.stringify({ message, sessionId, ...options }) }),
   draft: (prompt) =>
     request('/ai/draft', { method: 'POST', body: JSON.stringify({ prompt }) }),
+  transcribe: (audio, mimeType = 'audio/webm', language = 'auto') =>
+    request('/ai/transcribe', {
+      method: 'POST',
+      timeoutMs: 30000,
+      body: JSON.stringify({ audio, mimeType, language }),
+    }),
   parseVoice: (transcript, autoCreate = true) =>
     request('/ai/parse-voice', { method: 'POST', body: JSON.stringify({ transcript, autoCreate }) }),
   planDay: (dateKey, routineBlocks = []) =>
