@@ -46,6 +46,7 @@ export default function TalkToDallsScreen() {
   useEffect(() => { wakeWordOnlyRef.current = wakeWordOnly; }, [wakeWordOnly]);
 
   const stopJarvisLoop = () => {
+    const wasActive = jarvisActiveRef.current;
     jarvisActiveRef.current = false;
     setJarvisActive(false);
     setJarvisPhase('idle');
@@ -54,7 +55,9 @@ export default function TalkToDallsScreen() {
       jarvisRecRef.current.cancel?.();
       jarvisRecRef.current = null;
     }
-    stopJarvisSpeech();
+    if (wasActive) {
+      stopJarvisSpeech();
+    }
   };
 
   useEffect(() => () => {
@@ -209,6 +212,10 @@ export default function TalkToDallsScreen() {
 
   const runJarvisTurn = async () => {
     if (!jarvisActiveRef.current) return;
+    if (typeof window !== 'undefined' && window.DallsTTS?.isSpeaking?.()) {
+      setTimeout(() => runJarvisTurn(), 350);
+      return;
+    }
     setJarvisPhase('listening');
     setJarvisLevel(0);
 
